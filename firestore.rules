@@ -1,0 +1,69 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function teacher(uid) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && request.auth.token.email_verified == true;
+    }
+
+    function label(value) {
+      return value is string && value.size() > 0 && value.size() <= 60;
+    }
+
+    match /teachers/{uid}/classes/{classId} {
+      allow read: if teacher(uid);
+      allow create: if teacher(uid)
+        && request.resource.data.keys().hasOnly(['name', 'createdAt'])
+        && label(request.resource.data.name)
+        && request.resource.data.createdAt == request.time;
+    }
+
+    match /lessons/{code} {
+      allow read: if teacher(resource.data.owner);
+      allow create: if teacher(request.resource.data.owner)
+        && code.matches('[0-9]{12}')
+        && request.resource.data.keys().hasOnly(['owner', 'classId', 'title', 'open', 'createdAt'])
+        && request.resource.data.classId.matches('[A-Za-z0-9]{20}')
+        && exists(/databases/$(database)/documents/teachers/$(request.auth.uid)/classes/$(request.resource.data.classId))
+        && label(request.resource.data.title)
+        && request.resource.data.open == true
+        && request.resource.data.createdAt == request.time;
+      allow update: if teacher(resource.data.owner)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['open'])
+        && request.resource.data.open is bool;
+
+      match /reports/{id} {
+        function lesson() {
+          return get(/databases/$(database)/documents/lessons/$(code)).data;
+        }
+        function owner() {
+          return teacher(lesson().owner);
+        }
+        function student() {
+          return request.auth != null
+            && request.auth.token.firebase.sign_in_provider == 'anonymous'
+            && request.auth.uid == request.resource.data.submitter
+            && lesson().open == true;
+        }
+        // 교사 화면에서 payload의 작품, 좌표, 글 길이까지 검사한 뒤 표시한다.
+        function valid() {
+          let data = request.resource.data;
+          return id.matches('[a-f0-9]{32}')
+            && data.keys().hasOnly(['submitter', 'submittedAt', 'revision', 'payload'])
+            && data.submittedAt == request.time
+            && data.revision is int && data.revision > 0 && data.revision <= 9007199254740991
+            && data.payload is string && data.payload.size() > 0 && data.payload.toUtf8().size() <= 49152;
+        }
+
+        allow read, delete: if owner();
+        allow create: if valid() && (student() || (owner() && request.resource.data.submitter == 'file'));
+        // 같은 게임의 비공개 128비트 기록 번호로 파일 제출 후 첫 온라인 제출을 연결한다.
+        allow update: if valid() && request.resource.data.revision > resource.data.revision
+          && ((student() && resource.data.submitter in ['file', request.auth.uid])
+              || (owner() && request.resource.data.submitter == resource.data.submitter));
+      }
+    }
+  }
+}

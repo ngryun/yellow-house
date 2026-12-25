@@ -359,6 +359,19 @@ a{color:var(--rose)}
 
 /* 모둠 제출과 교사용 기록 */
 .sheet.classroom{max-width:1140px}
+.sheet.classroom:has(.teacher-login){max-width:550px}
+.teacher-login{display:grid;gap:14px;width:min(100%,500px);margin:0 auto;grid-template-columns:minmax(0,1fr)}
+.teacher-login h2{font:1.45rem var(--f-display);margin:0}
+.collection .msg:empty,.collection>div:empty{display:none}
+.class-menus{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.class-menus>div,.class-editor{display:flex;gap:8px;align-items:end;min-width:0}
+.class-menus label,.class-editor label{flex:1 1 auto}
+.class-menus .btn{flex:none}
+.class-menus select{width:100%}
+.class-editor{flex-wrap:wrap}
+.class-state,.class-editor{padding:14px;border:1px solid var(--line-2);background:var(--panel-2);border-radius:12px}
+.class-state .class-code{display:block}
+@media(max-width:780px){.class-menus{grid-template-columns:minmax(0,1fr)}.class-menus .btn{padding:0 12px}}
 .class-code{font:500 clamp(1.42rem,4vw,2rem)/1.4 var(--f-mono);color:var(--rose-hi);letter-spacing:.035em}
 .class-code:empty{display:none}
 .collection,.group-detail,.record-form,.record-list{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
@@ -861,6 +874,9 @@ function openSheet(title, kicker, build, cls) {
 }
 function closeSheet() { releaseConnection(); stopAnims(); $('#overlay').hidden = true; document.body.classList.remove('modal-open'); render(); if (lastFocus && lastFocus.isConnected) lastFocus.focus({ preventScroll: true }); }
 window.addEventListener('pagehide', releaseConnection);
+window.addEventListener('pageshow', event => {
+  if (event.persisted && !$('#overlay').hidden && $('.sheet.classroom') && !$('#sheet-body').childElementCount) openClassroom();
+});
 $('#sheet-close').addEventListener('click', closeSheet);
 $('#overlay').addEventListener('click', e => { if (e.target.id === 'overlay') closeSheet(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#overlay').hidden) closeSheet(); });
@@ -3416,7 +3432,7 @@ function resetButton() {
   const b1 = h('button', { class: 'btn small' }, '처음부터 다시');
   b1.addEventListener('click', () => {
     wrap.innerHTML = '';
-    wrap.append(h('span', { class: 'small muted' }, '그림 대화와 편지를 포함한 진행 기록을 모두 지울까요?'), h('button', { class: 'btn small primary', onclick: () => { const cl = S.classic; clearSave(); S = fresh(); draftName = ''; S.classic = cl; topEl = null; $('#overlay').hidden = true; $('#sheet-body').replaceChildren(); document.body.classList.remove('modal-open'); render(); window.scrollTo(0, 0); } }, '지우기'), h('button', { class: 'btn small', onclick: () => { wrap.innerHTML = ''; wrap.append(b1); } }, '취소'));
+    wrap.append(h('span', { class: 'small muted' }, '이 기기의 진행 기록과 글을 지울까요? 이미 제출한 글은 선생님께 남습니다.'), h('button', { class: 'btn small primary', onclick: () => { const cl = S.classic; clearSave(); S = fresh(); draftName = ''; S.classic = cl; topEl = null; $('#overlay').hidden = true; $('#sheet-body').replaceChildren(); document.body.classList.remove('modal-open'); render(); window.scrollTo(0, 0); } }, '지우기'), h('button', { class: 'btn small', onclick: () => { wrap.innerHTML = ''; wrap.append(b1); } }, '취소'));
   });
   wrap.append(b1); return wrap;
 }
@@ -3580,9 +3596,10 @@ function downloadCSV(records) {
     const plain = /^[\s\u0000-\u001f]*[=+\-@＝＋－＠]/.test(text) ? "'" + text : text;
     return '"' + plain.replace(/"/g, '""') + '"';
   };
-  const rows = [['모둠', '모둠 구분 번호', '제출 기록 생성 시각', '활동', '방', '질문', '그림 대화', '표시한 작품과 위치(왼쪽·위 %)', '편지', '답장']];
+  const rows = [['학급', '수업', '수업 개설 시각', '접수 시각', '모둠', '모둠 구분 번호', '제출 기록 생성 시각', '활동', '방', '질문', '그림 대화', '표시한 작품과 위치(왼쪽·위 %)', '편지', '답장']];
   for (const item of records) {
-    const meta = [item.name, item.id.slice(-6), new Date(item.time).toLocaleString('ko-KR')];
+    const meta = [item.className || '', item.lesson || '', item.sessionDate ? new Date(item.sessionDate).toLocaleString('ko-KR') : '',
+      item.received ? new Date(item.received).toLocaleString('ko-KR') : '', item.name, item.id.slice(-6), new Date(item.time).toLocaleString('ko-KR')];
     for (const d of item.dialogues) rows.push([...meta, '그림 대화', ROOMS[d.room].name, DIALOGUES[d.room].ask, d.thought,
       d.marks.map((m, i) => (i + 1) + '. ' + CARDS[m.id].t + ' (' + m.x + ', ' + m.y + ')').join(' / '), '', '']);
     for (const l of item.letters) rows.push([...meta, '편지 ' + l.number, ROOMS[l.room].name, DIALOGUES[l.room].apply, '', '', l.body, l.reply]);
@@ -3619,89 +3636,54 @@ function recordDetail(item) {
         h('p', { class: 'record-text' }, l.body), h('p', { class: 'record-text record-reply' }, l.reply ? '답장  ' + l.reply : '아직 답장이 없어요.')))));
 }
 
-/* 기기 간 전송은 양쪽이 명시적으로 열었을 때만 시작한다. */
-let peerLoad;
-function loadPeer() {
-  if (!peerLoad) peerLoad = new Promise((resolve, reject) => {
-    const script = h('script', {
-      src: 'https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js',
-      integrity: 'sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu',
-      crossorigin: 'anonymous', referrerpolicy: 'no-referrer'
-    });
-    script.onload = () => window.Peer ? resolve(window.Peer) : reject();
-    script.onerror = () => { peerLoad = null; script.remove(); reject(); };
-    document.head.append(script);
-  });
-  return peerLoad;
+/* 게임과 파일 제출은 Firebase를 열지 않아도 동작한다. 교사와 학생의 로그인 상태는 분리한다. */
+const firebaseConfig = {
+  projectId: 'yellow-house-ngryun',
+  appId: '1:444692779799:web:2ec7a2832c4cf003ff1d52',
+  apiKey: 'AIzaSyDrTGq0MPYnvFuxM-Tx6LKTbPOZMLn_Hgg',
+  authDomain: 'yellow-house-ngryun.firebaseapp.com'
+};
+const services = new Map();
+async function connectFirebase(role) {
+  const student = role === 'student';
+  const [app, A, F] = await Promise.all(['app', 'auth', student ? 'firestore-lite' : 'firestore']
+    .map(name => import('https://www.gstatic.com/firebasejs/13.5.1/firebase-' + name + '.js')));
+  const instance = app.initializeApp(firebaseConfig, 'yellow-house-' + role);
+  const auth = A.initializeAuth(instance, { persistence: student ? A.browserLocalPersistence : A.browserSessionPersistence });
+  auth.languageCode = 'ko';
+  const db = F.getFirestore(instance);
+  await auth.authStateReady();
+  return { A, F, auth, db };
 }
-const peerName = code => 'yellow-house-' + code.slice(0, 8);
-const peerHelp = '코드 제출을 사용할 때만 PeerJS로 두 기기를 연결합니다. 연결이 어려우면 제출 파일을 이용하세요.';
-function receiveByCode(accept, onReady, onStop) {
-  const code = Array.from(crypto.getRandomValues(new Uint16Array(3)), n => String(n % 10000).padStart(4, '0')).join('');
-  let peer, stopped = false;
-  const stop = message => {
-    if (stopped) return;
-    stopped = true; clearTimeout(timer); peer?.destroy(); onStop(message);
+function firebaseFor(role) {
+  if (!services.has(role)) services.set(role, connectFirebase(role).catch(error => {
+    services.delete(role); throw error;
+  }));
+  return services.get(role);
+}
+function reportData(F, item, submitter) {
+  return { submitter, revision: item.revision, submittedAt: F.serverTimestamp(), payload: JSON.stringify(item) };
+}
+async function sendByCode(code, report) {
+  const { A, F, db, auth } = await firebaseFor('student');
+  const user = auth.currentUser || (await A.signInAnonymously(auth)).user;
+  // Lite는 서버의 저장 응답을 받은 경우에만 성공한다.
+  const target = F.doc(db, 'lessons', code, 'reports', report.id);
+  await F.setDoc(target, reportData(F, report, user.uid));
+}
+function cloudError(error) {
+  const messages = {
+    'auth/invalid-email': '이메일 주소를 확인하세요.',
+    'auth/email-already-in-use': '이미 가입한 이메일입니다. 로그인하거나 비밀번호를 재설정하세요.',
+    'auth/invalid-credential': '이메일과 비밀번호를 확인하세요.',
+    'auth/weak-password': '더 긴 비밀번호를 사용하세요.',
+    'auth/too-many-requests': '요청이 많습니다. 잠시 뒤 다시 시도하세요.',
+    'permission-denied': '접근 권한을 확인할 수 없습니다. 교사 계정으로 다시 로그인하세요.',
+    'resource-exhausted': '저장소 사용량이 많습니다. 지금은 제출 파일을 이용하세요.'
   };
-  const timer = setTimeout(() => stop('연결 시간이 초과되었습니다. 다시 열거나 제출 파일을 받으세요.'), 16000);
-  loadPeer().then(Peer => {
-    if (stopped) return;
-    peer = new Peer(peerName(code), { secure: true });
-    peer.on('open', () => { clearTimeout(timer); onReady(code.match(/.{4}/g).join(' ')); });
-    peer.on('disconnected', () => stop('연결이 끊어졌습니다. 새 코드를 열어 주세요.'));
-    peer.on('error', e => {
-      if (!['webrtc', 'peer-unavailable'].includes(e.type)) stop('코드를 열지 못했습니다. 다시 시도하거나 제출 파일을 받으세요.');
-    });
-    peer.on('connection', connection => {
-      let handled = false;
-      const timeout = setTimeout(() => connection.close(), 20000);
-      connection.on('close', () => clearTimeout(timeout));
-      connection.on('error', () => connection.close());
-      // 학생에게는 이 연결의 확인 번호와 접수 결과만 보낸다.
-      connection.on('open', () => connection.send({ ready: code.slice(8) }));
-      connection.on('data', raw => {
-        if (handled || stopped) return;
-        handled = true;
-        let result = 'invalid';
-        try {
-          if (typeof raw === 'string' && raw.length <= MAX_REPORT_BYTES) result = accept(validateReport(JSON.parse(raw)));
-        } catch (e) { /* 올바르지 않은 기록은 보관하지 않는다. */ }
-        connection.send({ result });
-      });
-    });
-  }).catch(() => stop('연결 서비스를 열 수 없습니다. 제출 파일을 받으세요.'));
-  return () => stop('코드를 닫았습니다. 받은 기록은 그대로 남습니다.');
+  return messages[error.code] || '연결을 확인하고 다시 시도하세요. 연결이 어려우면 제출 파일을 이용하세요.';
 }
-function sendByCode(code, report, done) {
-  let peer, stopped = false, sent = false;
-  const finish = (message, ok = false) => {
-    if (stopped) return;
-    stopped = true; clearTimeout(timer); peer?.destroy(); done(message, ok);
-  };
-  const failure = () => finish(sent ? '수신 확인을 받지 못했어요. 선생님께 확인한 뒤 다시 보내세요.' : '연결하지 못했어요. 수업 코드와 선생님 화면을 확인하거나 파일로 제출하세요.');
-  const timer = setTimeout(failure, 20000);
-  loadPeer().then(Peer => {
-    if (stopped) return;
-    peer = new Peer({ secure: true });
-    peer.on('error', failure);
-    peer.on('disconnected', failure);
-    peer.on('open', () => {
-      const connection = peer.connect(peerName(code), { reliable: true, serialization: 'json' });
-      connection.on('error', failure); connection.on('close', failure);
-      connection.on('data', message => {
-        if (stopped) return;
-        if (!sent) {
-          if (message?.ready !== code.slice(8)) return finish('수업 코드가 일치하지 않아 보내지 않았어요. 코드를 다시 확인해 주세요.');
-          sent = true; connection.send(JSON.stringify(report)); return;
-        }
-        if (message?.result === 'received') finish('선생님 화면에서 받았어요. 글을 고치면 다시 제출해 주세요.', true);
-        else if (message?.result === 'older') finish('선생님 화면에 같거나 더 최근의 기록이 있어요.', true);
-        else finish('선생님 화면에서 받지 못했어요. 파일로 제출해 주세요.');
-      });
-    });
-  }).catch(failure);
-  return () => finish('전송 확인을 중단했습니다.');
-}
+
 const submissionButton = () => h('button', { class: 'btn', onclick: openSubmission }, '모둠 기록 제출');
 function openSubmission() {
   $('#toasts').replaceChildren();
@@ -3720,16 +3702,25 @@ function openSubmission() {
       try { return newReport(name.value); }
       catch (e) { setMsg(status, '모둠 이름과 제출할 내용을 확인해 주세요.', 'bad'); }
     };
-    const send = h('button', { class: 'btn primary', onclick: () => {
+    const send = h('button', { class: 'btn primary', onclick: async () => {
       const digits = code.value.replace(/[\s-]/g, '');
       if (!/^\d{12}$/.test(digits)) { setMsg(status, '선생님이 알려 준 숫자 12자리를 입력하세요.', 'bad'); code.focus(); return; }
       const report = prepare(); if (!report) return;
       send.disabled = code.disabled = name.disabled = file.disabled = true;
-      setMsg(status, '선생님 화면에 연결하고 있어요. 확인할 때까지 창을 열어 두세요.');
-      releaseSheet = sendByCode(digits, report, (message, ok) => {
+      setMsg(status, '제출하고 있어요. 저장 확인이 나올 때까지 잠시 기다려 주세요.');
+      let timer;
+      try {
+        const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error()), 20000); });
+        await Promise.race([sendByCode(digits, report), timeout]);
+        setMsg(status, '제출을 완료했어요. 글을 고치면 다시 제출해 주세요.', 'good');
+      } catch (error) {
+        setMsg(status, error.code === 'permission-denied'
+          ? '제출하지 못했어요. 수업 코드와 마감 여부를 확인하세요. 이미 제출했다면 같은 기기에서 다시 시도하거나 파일을 전해 주세요.'
+          : '저장 여부를 확인하지 못했어요. 연결을 확인한 뒤 다시 보내거나 파일로 제출하세요.', 'bad');
+      } finally {
+        clearTimeout(timer);
         send.disabled = code.disabled = name.disabled = file.disabled = false;
-        setMsg(status, message, ok ? 'good' : 'bad');
-      });
+      }
     } }, '선생님께 보내기');
     const file = h('button', { class: 'btn', onclick: () => {
       const report = prepare(); if (!report) return;
@@ -3743,15 +3734,312 @@ function openSubmission() {
       p_('모둠 이름과 지금까지의 그림 표시, 글, 편지와 답장을 함께 보냅니다. 보내기 전에 모둠 친구들과 확인하세요.'),
       h('label', null, '선생님이 연 수업 코드', code),
       h('div', { class: 'row' }, send, file), status,
-      h('p', { class: 'muted small' }, peerHelp + ' 파일은 선생님이 안내한 비공개 제출함으로 전달하세요.'),
+      h('p', { class: 'muted small' }, '선생님 화면이 닫혀 있어도 수업 마감 전까지 제출할 수 있어요. 보낸 글은 선생님의 학급 기록에 저장돼요. 연결이 어렵다면 파일을 저장해 선생님이 안내한 비공개 제출함으로 전달하세요.'),
       h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: closeSheet }, '닫기'))));
   });
 }
 
-let teacherRecords;
+
 function openClassroom() {
   openSheet('모둠 기록', '노란 집 · 교사용', b => {
-    const status = msgEl(), warning = h('p', { class: 'muted small' });
+    const root = h('div', { class: 'collection' });
+    b.append(root);
+    let stop;
+    releaseSheet = () => { stop?.(); root.remove(); };
+    const offline = h('button', { class: 'btn small', onclick: openLocalRecords }, '로그인 없이 파일만 열기');
+    const loading = msgEl();
+    setMsg(loading, '교사 계정을 확인하고 있습니다…');
+    root.append(loading, offline);
+    firebaseFor('teacher').then(cloud => {
+      if (!root.isConnected) return;
+      const { A, auth } = cloud;
+      const status = msgEl();
+      async function run(task) {
+        const buttons = root.querySelectorAll('button:not(:disabled)');
+        buttons.forEach(button => button.disabled = true);
+        setMsg(status, '확인하고 있습니다…');
+        try { await task(); }
+        catch (error) { setMsg(status, cloudError(error), 'bad'); }
+        finally { buttons.forEach(button => button.disabled = false); }
+      }
+      const logout = h('button', { class: 'btn small', onclick: async () => {
+        stop?.(); root.replaceChildren();
+        try { await A.signOut(auth); if (root.isConnected) openClassroom(); }
+        catch (error) { root.append(p_('로그아웃하지 못했습니다. 공용 기기에서는 이 탭을 닫으세요.'), logout); }
+      } }, '로그아웃');
+      function signedIn(user) {
+        if (!root.isConnected) return;
+        if (user.emailVerified) {
+          stop = teacherDashboard(root, cloud, user.uid, logout);
+          return;
+        }
+        setMsg(status, '');
+        const resend = () => run(async () => {
+          await A.sendEmailVerification(user);
+          setMsg(status, '인증 메일을 보냈습니다. 보이지 않으면 스팸함도 확인하세요.', 'good');
+        });
+        root.replaceChildren(h('div', { class: 'teacher-login' },
+          h('h2', null, '이메일 인증'), p_(user.email),
+          p_('메일의 인증 링크를 누른 뒤 이 화면으로 돌아오세요.'),
+          h('div', { class: 'row' },
+            h('button', { class: 'btn primary', onclick: () => run(async () => {
+              await A.reload(user);
+              if (!user.emailVerified) return setMsg(status, '아직 인증되지 않았습니다. 메일의 링크를 확인하세요.', 'bad');
+              await user.getIdToken(true); signedIn(user);
+            }) }, '인증 확인'),
+            h('button', { class: 'btn', onclick: resend }, '인증 메일 다시 보내기'), logout),
+          status, offline));
+        return resend;
+      }
+      if (auth.currentUser) { signedIn(auth.currentUser); return; }
+      const email = h('input', { type: 'email', autocomplete: 'username', required: true, placeholder: 'teacher@school.kr' });
+      const password = h('input', { type: 'password', autocomplete: 'current-password', required: true, placeholder: '비밀번호' });
+      const login = h('button', { class: 'btn primary', type: 'submit' }, '로그인');
+      const change = h('button', { class: 'btn', type: 'button', onclick: () => {
+        signup = !signup;
+        login.textContent = signup ? '가입하고 인증 메일 받기' : '로그인';
+        password.autocomplete = signup ? 'new-password' : 'current-password';
+        password.placeholder = signup ? '8자 이상 입력' : '비밀번호';
+        change.textContent = signup ? '로그인으로 돌아가기' : '교사 계정 만들기';
+        reset.hidden = signup; setMsg(status, '');
+      } }, '교사 계정 만들기');
+      let signup = false;
+      const reset = h('button', { class: 'btn small', type: 'button', onclick: () => {
+        if (!email.reportValidity()) return;
+        run(async () => {
+          await A.sendPasswordResetEmail(auth, email.value.trim());
+          setMsg(status, '가입한 이메일의 비밀번호 재설정 안내를 확인하세요.', 'good');
+        });
+      } }, '비밀번호 재설정');
+      const form = h('form', { class: 'teacher-login', onsubmit: event => {
+        event.preventDefault();
+        if (login.disabled) return;
+        if (signup && password.value.length < 8) return setMsg(status, '비밀번호는 8자 이상 입력하세요.', 'bad');
+        run(async () => {
+          const action = signup ? A.createUserWithEmailAndPassword : A.signInWithEmailAndPassword;
+          const { user } = await action(auth, email.value.trim(), password.value);
+          password.value = '';
+          const resend = signedIn(user);
+          if (signup && resend) await resend();
+        });
+      } }, h('h2', null, '교사 로그인'),
+        p_('학급별로 그림 대화와 편지를 모아 보세요. 처음이라면 교사 계정을 만들고 이메일을 인증하세요.'),
+        h('label', null, '이메일', email), h('label', null, '비밀번호', password),
+        h('div', { class: 'row' }, login, change, reset), status);
+      root.replaceChildren(form, h('div', { class: 'row' }, offline));
+    }).catch(error => {
+      setMsg(loading, cloudError(error), 'bad');
+      root.append(h('button', { class: 'btn', onclick: openClassroom }, '다시 연결'));
+    });
+  }, 'classroom');
+}
+
+function teacherDashboard(root, { F, db }, uid, logout) {
+  const classes = F.collection(db, 'teachers', uid, 'classes');
+  const lessons = F.collection(db, 'lessons');
+  const classMenu = h('select', { 'aria-label': '학급 선택' });
+  const lessonMenu = h('select', { 'aria-label': '수업 선택' });
+  const editor = h('div');
+  const area = h('div', { class: 'collection' });
+  const status = msgEl();
+  const newClass = h('button', { class: 'btn', onclick: () => edit(true) }, '새 학급');
+  const newLesson = h('button', { class: 'btn primary', onclick: () => edit(false) }, '새 수업');
+  const refresh = h('button', { class: 'btn small', onclick: () => loadMenus(classMenu.value, lessonMenu.value) }, '새로고침');
+  const local = h('button', { class: 'btn small', onclick: openLocalRecords }, '파일만 열기');
+  const menus = h('div', { class: 'class-menus' },
+    h('div', null, h('label', null, '학급', classMenu), newClass),
+    h('div', null, h('label', null, '수업', lessonMenu), newLesson));
+  root.replaceChildren(h('div', { class: 'record-tools' },
+    h('span', { class: 'muted small' }, '교사 계정에 저장됩니다. 공용 기기에서는 사용 후 로그아웃하세요.'),
+    h('div', { class: 'row' }, refresh, local, logout)), menus, editor, status, area);
+  let allClasses = [], allLessons = [], stopWatching, stopped = false;
+  function clearView() {
+    stopWatching?.(); stopWatching = null;
+    area.replaceChildren(); editor.replaceChildren(); setMsg(status, '');
+  }
+  function enableMenus(enabled) {
+    classMenu.disabled = !enabled || !allClasses.length;
+    newClass.disabled = refresh.disabled = !enabled;
+    newLesson.disabled = classMenu.disabled;
+    lessonMenu.disabled = !enabled || !lessonMenu.options.length;
+  }
+  const byDate = snapshot => snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }))
+    .sort((a, b) => b.createdAt.toMillis() - a.createdAt.toMillis());
+  async function loadMenus(classId, code) {
+    clearView(); enableMenus(false); setMsg(status, '학급과 수업을 불러오고 있습니다…');
+    try {
+      const [groups, sessions] = await Promise.all([
+        F.getDocsFromServer(classes), F.getDocsFromServer(F.query(lessons, F.where('owner', '==', uid)))
+      ]);
+      if (stopped) return;
+      allClasses = byDate(groups); allLessons = byDate(sessions);
+      classMenu.replaceChildren(...allClasses.map(c => h('option', { value: c.id }, c.name)));
+      if (allClasses.some(c => c.id === classId)) classMenu.value = classId;
+      chooseClass(code);
+      enableMenus(true);
+    } catch (error) { setMsg(status, cloudError(error), 'bad'); refresh.disabled = false; }
+  }
+  function edit(isClass) {
+    const name = h('input', { required: true, maxlength: 60, autocomplete: 'off',
+      placeholder: isClass ? '예) 2학년 3반' : '예) 1차시 · 색으로 마음 읽기' });
+    const cancel = h('button', { class: 'btn', type: 'button', onclick: () => { editor.replaceChildren(); setMsg(status, ''); } }, '취소');
+    const save = h('button', { class: 'btn primary', type: 'submit' }, isClass ? '학급 만들기' : '수업 코드 열기');
+    editor.replaceChildren(h('form', { class: 'class-editor', onsubmit: async event => {
+      event.preventDefault();
+      const text = name.value.trim(), classId = classMenu.value;
+      if (!text || save.disabled) return;
+      if (isClass && allClasses.some(c => c.name === text)) return setMsg(status, '이미 있는 학급 이름입니다.', 'bad');
+      save.disabled = cancel.disabled = true; enableMenus(false); setMsg(status, '저장하고 있습니다…');
+      try {
+        const createdAt = F.serverTimestamp();
+        if (isClass) {
+          const doc = await F.addDoc(classes, { name: text, createdAt });
+          if (!stopped) await loadMenus(doc.id);
+        } else {
+          const code = Array.from(crypto.getRandomValues(new Uint32Array(3)), n => String(n % 10000).padStart(4, '0')).join('');
+          await F.setDoc(F.doc(lessons, code), { owner: uid, classId, title: text, open: true, createdAt });
+          if (!stopped) await loadMenus(classId, code);
+        }
+      } catch (error) {
+        setMsg(status, cloudError(error), 'bad'); enableMenus(true); save.disabled = cancel.disabled = false;
+      }
+    } }, h('label', null, isClass ? '학급 이름' : '수업 이름', name), h('div', { class: 'row' }, save, cancel)));
+    name.focus();
+  }
+  function chooseClass(code) {
+    const sessions = allLessons.filter(s => s.classId === classMenu.value);
+    lessonMenu.replaceChildren(...sessions.map(s => h('option', { value: s.id },
+      (s.open ? '접수 중' : '마감') + ' · ' + s.title + ' · ' + s.createdAt.toDate().toLocaleDateString('ko-KR'))));
+    if (sessions.length) lessonMenu.append(h('option', { value: 'all' }, '전체 수업 · 누적 보기'));
+    if (code === 'all' || sessions.some(s => s.id === code)) lessonMenu.value = code;
+    lessonMenu.disabled = !sessions.length;
+    chooseLesson();
+  }
+  function chooseLesson() {
+    clearView();
+    if (!classMenu.value) { edit(true); return; }
+    if (!lessonMenu.value) { edit(false); return; }
+    const group = allClasses.find(c => c.id === classMenu.value);
+    const cumulative = lessonMenu.value === 'all';
+    const selected = allLessons.filter(s => s.classId === group.id && (cumulative || s.id === lessonMenu.value));
+    const pane = h('div', { class: 'collection' });
+    area.append(pane);
+    stopWatching = showReports(pane, F, db, group, selected, cumulative, open => {
+      selected[0].open = open;
+      chooseClass(selected[0].id);
+    });
+  }
+  classMenu.addEventListener('change', () => chooseClass());
+  lessonMenu.addEventListener('change', chooseLesson);
+  loadMenus();
+  return () => { stopped = true; clearView(); };
+}
+
+function showReports(pane, F, db, group, sessions, cumulative, changeState) {
+  const lesson = sessions[0], records = new Map(), status = msgEl(), board = h('div');
+  const reports = s => F.collection(db, 'lessons', s.id, 'reports');
+  const active = () => pane.isConnected;
+  let snapshots = [], draw, listen, watchState;
+  const fail = error => {
+    if (!active()) return;
+    board.hidden = true;
+    setMsg(status, cloudError(error) + ' 새로고침으로 다시 확인하세요.', 'bad');
+  };
+  const importFile = async item => {
+    const target = F.doc(reports(lesson), item.id);
+    return F.runTransaction(db, async transaction => {
+      const previous = (await transaction.get(target)).data();
+      if (previous && previous.revision >= item.revision) return 'older';
+      transaction.set(target, reportData(F, item, previous?.submitter || 'file'));
+      return 'received';
+    });
+  };
+  function render(results) {
+    if (!active()) return;
+    records.clear(); snapshots = [];
+    let invalid = 0;
+    for (const [session, snapshot] of results) {
+      for (const doc of snapshot.docs) {
+        snapshots.push(doc);
+        try {
+          const data = doc.data(), item = validateReport(JSON.parse(data.payload));
+          if (item.id !== doc.id || item.revision !== data.revision) throw new Error();
+          item.key = doc.ref.path;
+          item.className = group.name; item.lesson = session.title;
+          item.received = data.submittedAt.toMillis();
+          item.sessionDate = session.createdAt.toMillis();
+          records.set(item.key, item);
+        } catch (e) { invalid++; }
+      }
+    }
+    if (!draw) draw = recordPanel(board, records, {
+      cumulative, importFile,
+      remove: item => F.deleteDoc(F.doc(db, item.key))
+    });
+    else draw();
+    board.hidden = false;
+    clear.hidden = cumulative || lesson.open || !snapshots.length;
+    const hint = cumulative ? '이 학급의 ' + sessions.length + '개 수업을 모았습니다. 새 제출은 새로고침하면 반영됩니다.' : '';
+    setMsg(status, invalid ? '형식이 맞지 않는 기록 ' + invalid + '건을 제외했습니다.' : hint, invalid ? 'bad' : '');
+  }
+  const clear = h('button', { class: 'btn small', hidden: true, onclick: async () => {
+    const docs = snapshots;
+    if (!confirm(group.name + ' · ' + lesson.title + '의 제출 기록 ' + docs.length + '건을 모두 지울까요? 되돌릴 수 없습니다.')) return;
+    clear.disabled = true;
+    try {
+      for (let i = 0; i < docs.length; i += 400) {
+        const batch = F.writeBatch(db);
+        docs.slice(i, i + 400).forEach(doc => batch.delete(doc.ref));
+        await batch.commit();
+      }
+    } catch (error) { setMsg(status, cloudError(error), 'bad'); }
+    finally { clear.disabled = false; }
+  } }, '이 수업 기록 모두 지우기');
+  if (!cumulative) {
+    const target = F.doc(db, 'lessons', lesson.id);
+    const copy = h('button', { class: 'btn', onclick: async () => {
+      try {
+        await navigator.clipboard.writeText(lesson.id);
+        copy.textContent = '복사 완료';
+        setTimeout(() => { copy.textContent = '코드 복사'; }, 2000);
+      } catch (error) { setMsg(status, '수업 코드 숫자 12자리를 직접 선택해 복사하세요.'); }
+    } }, '코드 복사');
+    const toggle = h('button', { class: 'btn', onclick: async () => {
+      toggle.disabled = true;
+      try { await F.updateDoc(target, { open: !lesson.open }); }
+      catch (error) { toggle.disabled = false; setMsg(status, cloudError(error), 'bad'); }
+    } }, lesson.open ? '수업 마감' : '다시 열기');
+    pane.append(h('div', { class: 'record-tools class-state' },
+      h('div', null, h('span', { class: 'muted small' }, lesson.open ? '수업 코드' : '접수 마감'),
+        lesson.open && h('strong', { class: 'class-code' }, lesson.id.match(/.{4}/g).join(' ')),
+        h('p', { class: 'small' }, lesson.open ? '이 창을 닫아도 마감 전까지 제출할 수 있습니다.' : '다시 열면 같은 코드로 제출할 수 있습니다.')),
+      h('div', { class: 'row' }, lesson.open && copy, toggle, clear)));
+    watchState = F.onSnapshot(target, { includeMetadataChanges: true }, doc => {
+      if (!active() || doc.metadata.hasPendingWrites || doc.metadata.fromCache) return;
+      if (doc.data().open !== lesson.open) changeState(doc.data().open);
+    }, fail);
+  }
+  pane.append(status, board);
+  setMsg(status, '제출 기록을 불러오고 있습니다…');
+  if (cumulative) {
+    Promise.all(sessions.map(async session => [session, await F.getDocsFromServer(reports(session))])).then(render).catch(fail);
+  } else {
+    listen = F.onSnapshot(reports(lesson), { includeMetadataChanges: true }, snapshot => {
+      if (snapshot.metadata.hasPendingWrites) return;
+      if (snapshot.metadata.fromCache) {
+        setMsg(status, '서버 연결을 기다리는 중입니다. 표시된 기록은 최신이 아닐 수 있습니다.');
+      } else render([[lesson, snapshot]]);
+    }, fail);
+  }
+  return () => { listen?.(); watchState?.(); };
+}
+
+let teacherRecords;
+function openLocalRecords() {
+  openSheet('제출 파일 보기', '노란 집 · 교사용', b => {
+    const status = msgEl();
+    b.append(h('div', { class: 'record-tools' }, p_('이 탭에서만 엽니다. 학급에는 저장되지 않습니다.'),
+      h('button', { class: 'btn small', onclick: openClassroom }, '교사 화면으로')), status);
     if (!teacherRecords) {
       teacherRecords = new Map();
       try {
@@ -3761,8 +4049,13 @@ function openClassroom() {
         }
       } catch (e) { setMsg(status, '이 탭의 이전 기록을 모두 복원하지 못했습니다. 저장한 제출 파일을 불러오세요.', 'bad'); }
     }
-    const records = teacherRecords;
-    const ordered = () => [...records.values()].sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true }) || a.time - b.time);
+    recordPanel(b, teacherRecords);
+  }, 'classroom');
+}
+
+function recordPanel(b, records, cloud) {
+    const status = msgEl(), warning = h('p', { class: 'muted small' });
+    const ordered = () => [...records.values()].sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true }) || (b.sessionDate || 0) - (a.sessionDate || 0) || a.time - b.time);
     const stats = h('div', { class: 'record-stats' }), list = h('div', { class: 'record-list' });
     const search = h('input', { type: 'search', placeholder: '모둠 이름 찾기', 'aria-label': '모둠 이름 찾기' });
     const filter = h('select', { 'aria-label': '제출 내용으로 보기' }, [['all', '전체 모둠'], ['noThought', '대화 글 없음'], ['noLetter', '편지 없음'], ['waiting', '답장 기다림']]
@@ -3771,7 +4064,7 @@ function openClassroom() {
     const csv = h('button', { class: 'btn small', onclick: () => downloadCSV(ordered()) }, '전체 CSV 저장');
     const clear = h('button', { class: 'btn small', onclick: () => {
       if (!confirm('이 탭에서 받은 모둠 기록을 모두 지울까요? 필요한 글은 먼저 CSV로 저장하세요.')) return;
-      releaseConnection(); records.clear(); persist(); search.value = ''; filter.value = 'all';
+      records.clear(); persist(); search.value = ''; filter.value = 'all';
       mask = false; draw(); setMsg(status, '이 탭의 모둠 기록을 지웠습니다.');
     } }, '전체 지우기');
     const expand = h('button', { class: 'btn small', onclick: () => {
@@ -3783,11 +4076,12 @@ function openClassroom() {
       expand.textContent = expand.disabled || list.querySelector('.group-record:not([open])') ? '모두 펼치기' : '모두 접기';
     };
     list.addEventListener('toggle', updateExpand, true);
-    const tools = h('div', { class: 'record-tools' }, h('div', { class: 'row' }, search, filter), h('div', { class: 'row' }, expand, csv, clear));
-    let mask = records.size > 0;
-    const hint = '받은 기록은 이 브라우저 탭에만 보관합니다. 탭을 닫기 전에 필요한 자료를 CSV로 저장하고 공용 기기에서는 ‘전체 지우기’를 누르세요.';
+    const tools = h('div', { class: 'record-tools' }, h('div', { class: 'row' }, search, filter), h('div', { class: 'row' }, expand, csv, !cloud && clear));
+    let mask = !!cloud || records.size > 0;
+    const hint = cloud ? '화면 공유 전에는 글을 가리세요. 내려받은 파일은 교사만 볼 수 있도록 관리하세요.' : '받은 기록은 이 브라우저 탭에만 보관합니다. 탭을 닫기 전에 필요한 자료를 CSV로 저장하고 공용 기기에서는 ‘전체 지우기’를 누르세요.';
     warning.textContent = hint;
     function persist() {
+      if (cloud) return;
       try {
         if (records.size) sessionStorage.setItem(BOARD_KEY, JSON.stringify([...records.values()]));
         else sessionStorage.removeItem(BOARD_KEY);
@@ -3800,18 +4094,22 @@ function openClassroom() {
     function row(item, duplicate, expanded) {
       const { name, dialogues, letters } = item;
       const note = dialogues.find(d => d.thought);
-      const date = new Date(item.time).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
+      const date = new Date(item.received || item.time).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
       const title = h('summary', null, h('span', { class: 'record-name' }, name,
-        h('small', null, date + (duplicate ? ' · 같은 이름 #' + item.id.slice(-6) : ''))),
+        h('small', null, (cloud?.cumulative ? item.lesson + ' · ' : '') + date + (duplicate ? ' · 같은 이름 #' + item.id.slice(-6) : ''))),
         snippet('그림 대화 ' + dialogues.length + '건', note ? note.thought : dialogues.length ? '작품에 표시만 남겼어요.' : ''),
         snippet('편지 ' + letters.length + '통 · 답장 ' + replyCount(item) + '통', letters[0]?.body));
-      const details = h('details', { class: 'group-record', 'data-report': item.id, open: expanded }, title);
+      const details = h('details', { class: 'group-record', 'data-report': item.key || item.id, open: expanded }, title);
       const show = () => {
         if (!details.open || details.children.length > 1) return;
         const info = recordDetail(item);
-        info.append(h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => {
-          if (!confirm('이 탭에서 ‘' + item.name + '’ 기록을 지울까요?')) return;
-          records.delete(item.id); persist(); draw(); setMsg(status, '선택한 기록을 지웠습니다.');
+        if (!cloud?.cumulative) info.append(h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: async () => {
+          if (!confirm((cloud ? '‘' + item.lesson + '’ 수업' : '이 탭') + '에서 ‘' + item.name + '’ 기록을 지울까요?')) return;
+          try {
+            if (cloud) await cloud.remove(item);
+            else { records.delete(item.id); persist(); draw(); }
+            setMsg(status, '선택한 기록을 지웠습니다.');
+          } catch (error) { setMsg(status, cloudError(error), 'bad'); }
         } }, '이 기록 지우기')));
         details.append(info);
       };
@@ -3821,7 +4119,7 @@ function openClassroom() {
     function draw() {
       const all = ordered();
       const sum = fn => all.reduce((n, item) => n + fn(item), 0);
-      const counts = [['제출 모둠', all.length], ['그림 대화', sum(r => r.dialogues.length)], ['편지', sum(r => r.letters.length)], ['답장', sum(replyCount)]];
+      const counts = [[cloud?.cumulative ? '누적 제출' : '제출 모둠', all.length], ['그림 대화', sum(r => r.dialogues.length)], ['편지', sum(r => r.letters.length)], ['답장', sum(replyCount)]];
       stats.replaceChildren(...counts.map(([label, n]) => h('div', null, h('span', null, label), h('strong', null, n))));
       const opened = new Set([...list.querySelectorAll('.group-record[open]')].map(el => el.dataset.report));
       list.replaceChildren();
@@ -3829,8 +4127,9 @@ function openClassroom() {
       tools.hidden = mask || !all.length;
       if (mask || !all.length) {
         list.append(h('div', { class: 'record-empty' },
-          h('strong', null, mask ? '모둠 이름과 글을 가렸습니다.' : '아직 받은 기록이 없습니다.'),
-          p_(mask ? '교실 화면 공유를 멈춘 뒤 ‘글 보기’를 누르세요.' : '수업 코드를 열고 학생들에게 수첩이나 엔딩에서 ‘모둠 기록 제출’을 누르도록 안내하세요. 제출 파일 여러 개를 한 번에 불러올 수도 있습니다.')));
+          h('strong', null, mask && all.length ? '모둠 이름과 글을 가렸습니다.' : '아직 받은 기록이 없습니다.'),
+          p_(mask && all.length ? '교실 화면 공유를 멈춘 뒤 ‘글 보기’를 누르세요.' :
+            cloud ? '수업별로 코드를 안내하거나 학생이 전해 준 제출 파일을 불러오세요.' : '모둠별 제출 파일 여러 개를 한 번에 불러올 수 있습니다.')));
         return;
       }
       const query = search.value.trim().toLowerCase();
@@ -3841,7 +4140,7 @@ function openClassroom() {
       else {
         const names = new Map();
         for (const item of all) names.set(item.name, (names.get(item.name) || 0) + 1);
-        list.append(...shown.map(item => row(item, names.get(item.name) > 1, opened.has(item.id))));
+        list.append(...shown.map(item => row(item, names.get(item.name) > 1, opened.has(item.key || item.id))));
       }
       updateExpand();
     }
@@ -3854,7 +4153,7 @@ function openClassroom() {
     search.addEventListener('input', draw); filter.addEventListener('change', draw);
     hidden.addEventListener('click', () => { mask = !mask; draw(); });
     const picker = h('input', { type: 'file', multiple: true, accept: '.json,application/json', hidden: true, 'aria-label': '모둠 제출 파일' });
-    const files = h('button', { class: 'btn', onclick: () => picker.click() }, '제출 파일 불러오기');
+    const files = h('button', { class: 'btn', onclick: () => picker.click() }, cloud ? '이 수업에 파일 불러오기' : '제출 파일 불러오기');
     picker.addEventListener('change', async () => {
       const chosen = Array.from(picker.files); picker.value = '';
       if (!chosen.length) return;
@@ -3864,38 +4163,19 @@ function openClassroom() {
         try {
           if (file.size > MAX_REPORT_BYTES) { bad++; continue; }
           const item = validateReport(JSON.parse(await file.text()));
-          if (!b.contains(picker)) return;
-          const result = merge(item);
+          if (!picker.isConnected) return;
+          const result = cloud ? await cloud.importFile(item) : merge(item);
           if (result === 'received') added++; else if (result === 'older') old++; else bad++;
         } catch (e) { bad++; }
       }
-      files.disabled = false; persist(); draw();
-      setMsg(status, '불러옴 ' + added + '건 · 중복 또는 이전 기록 ' + old + '건 · 읽을 수 없는 파일 ' + bad + '건', bad ? 'bad' : 'good');
+      files.disabled = false; persist(); if (!cloud) draw();
+      setMsg(status, '불러옴 ' + added + '건 · 중복 또는 이전 기록 ' + old + '건 · 불러오기 실패 ' + bad + '건', bad ? 'bad' : 'good');
     });
-    const code = h('strong', { class: 'class-code' });
-    const state = h('span', { class: 'muted small', role: 'status' }, '수업 중에는 이 창을 열어 두세요.');
-    const toggle = h('button', { class: 'btn primary', onclick: () => {
-      if (releaseSheet) { releaseConnection(); return; }
-      mask = true; draw(); setMsg(status, '');
-      state.textContent = '수업 코드를 열고 있습니다…'; toggle.textContent = '연결 취소';
-      releaseSheet = receiveByCode(item => {
-        const result = merge(item);
-        if (result === 'received') {
-          persist(); draw(); setMsg(status, '새 제출 기록을 받았습니다.', 'good');
-        } else if (result === 'full') setMsg(status, '한 탭에서 200개까지 받습니다. 기록을 저장하고 새 수업을 열어 주세요.', 'bad');
-        return result;
-      }, digits => {
-        code.textContent = digits; state.textContent = '수첩 또는 엔딩 → 모둠 기록 제출 → 코드 입력 → 선생님께 보내기'; toggle.textContent = '코드 닫기';
-      }, message => {
-        releaseSheet = null; code.textContent = ''; state.textContent = message; toggle.textContent = '수업 코드 열기';
-      });
-    } }, '수업 코드 열기');
     b.append(h('div', { class: 'collection' },
-      h('div', { class: 'record-tools' }, h('div', { class: 'row' }, toggle, files, picker), hidden),
-      h('div', { class: 'record-tools' }, code, state), stats, tools, list, status,
-      h('p', { class: 'muted small' }, warning, ' ', peerHelp)));
+      h('div', { class: 'record-tools' }, cloud?.cumulative ? p_('삭제와 파일 불러오기는 개별 수업에서 할 수 있습니다.') : h('div', { class: 'row' }, files, picker), hidden),
+      stats, tools, list, status, warning));
     draw();
-  }, 'classroom');
+    return draw;
 }
 
 /* ================= 시작 화면 ================= */
@@ -3948,10 +4228,10 @@ function openTeacher() {
       h('div', { style: { display: 'grid', gap: '16px' } },
         h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: openClassroom }, '교사용 · 모둠 기록')),
         h('div', null, h('h3', null, '모둠 기록 받기'), h('ol', null,
-          h('li', null, '교사 기기에서 ‘모둠 기록 → 수업 코드 열기’를 누릅니다. 코드를 보여 주는 동안 이름과 글은 자동으로 가려집니다. 이 창은 제출이 끝날 때까지 열어 두세요.'),
+          h('li', null, '교사 계정을 만들고 이메일을 인증하세요. 학급을 만들거나 선택한 뒤 ‘새 수업 → 수업 코드 열기’를 누릅니다. 교사 창을 닫아도 ‘수업 마감’ 전까지 제출할 수 있습니다.'),
           h('li', null, '학생은 수첩 또는 엔딩에서 ‘모둠 기록 제출’을 누르고 모둠 이름과 내용을 확인합니다. 수업 코드를 입력한 뒤 ‘선생님께 보내기’를 누릅니다. 이어서 쓴 글은 다시 제출해야 합니다.'),
-          h('li', null, '연결이 안 되면 모둠별 제출 파일(.json)을 비공개로 받아 ‘제출 파일 불러오기’에서 여러 개를 선택합니다.'),
-          h('li', null, '화면 공유를 끄고 ‘글 보기’를 누릅니다. 모둠을 펼치면 작품에 표시한 곳, 그림 대화, 편지와 답장이 보입니다. 기록은 교사 탭에서만 관리하고 필요하면 CSV로 저장하세요.'))),
+          h('li', null, '연결이 안 되면 모둠별 제출 파일(.json)을 비공개로 받아 해당 수업의 ‘이 수업에 파일 불러오기’에서 여러 개를 선택합니다.'),
+          h('li', null, '화면 공유를 끄고 ‘글 보기’를 누릅니다. 모둠을 펼치면 작품에 표시한 곳, 그림 대화, 편지와 답장이 보입니다. 학급별로 ‘전체 수업 · 누적 보기’를 선택해 비교하거나 CSV로 저장하세요. 공용 기기에서는 로그아웃하세요.'))),
         h('div', null, h('h3', null, '한눈에'), h('ul', null,
           h('li', null, '대상: 고등학교 미술 · 수업 1차시(50분), 게임은 35~40분'),
           h('li', null, '인원: 2~4명 모둠. 모둠당 기기 1대(태블릿·노트북·스마트폰 브라우저)를 권합니다.'),
@@ -3988,7 +4268,7 @@ function openTeacher() {
         h('div', null, h('h3', null, '평가와 성찰'), h('ul', null,
           h('li', null, '모둠이 제출한 그림 대화와 편지를 중심으로 평가합니다. 탈출 시간과 힌트 수는 제출 내용에 포함되지 않습니다.'),
           h('li', null, '그림에서 구체적인 근거를 찾았는지, 친구의 관점으로 무엇을 다시 보았는지, 새 장면에 원리를 어떻게 적용했는지 살펴보세요. 답장을 읽은 뒤 편지를 고쳐 써도 좋습니다.'),
-          h('li', null, '실명이나 개인적인 정보는 적지 않도록 안내합니다. 제출을 확인한 뒤 학생 기기의 ‘처음부터 다시 → 지우기’와 교사 탭의 ‘전체 지우기’를 따로 실행하세요. 내려받은 파일도 별도로 관리하세요.'))),
+          h('li', null, '실명이나 개인적인 정보는 적지 않도록 안내합니다. 학생 기기에서 ‘처음부터 다시 → 지우기’를 눌러도 제출한 글은 남습니다. 보관할 필요가 없어진 글은 교사 화면에서 지우고 내려받은 파일도 별도로 관리하세요.'))),
         h('div', null, h('h3', null, '접근성'), h('ul', null,
           h('li', null, '색을 고르는 모든 곳에 우리말 색 이름을 함께 적었습니다. 색각 이상이 있는 학생도 이름으로 풀 수 있습니다.'),
           h('li', null, '키보드로 모두 조작할 수 있습니다(Tab·Enter, 3D 화면은 화살표로 둘러보기). 3D가 어렵거나 느리면 2D 화면에서 같은 퍼즐을 풉니다.'))),
