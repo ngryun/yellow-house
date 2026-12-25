@@ -87,7 +87,8 @@ function notifyDecisions_(store) {
   if (failed) throw new Error('교사 안내 메일 ' + failed + '건을 다음 확인 때 다시 처리합니다.');
 }
 
-function decisionMessage_(status) {
+function decisionMessage_(status, reason = '') {
+  reason = reason.trim();
   if (status === 'approved') return {
     subject: '[노란 집] 교사 가입 신청이 승인되었습니다',
     lines: [
@@ -105,6 +106,7 @@ function decisionMessage_(status) {
       '노란 집 교사 가입을 신청해 주셔서 감사합니다.',
       '이번 신청은 거절되어 현재 교사 계정으로 학급을 만들거나 수업을 운영할 수 없습니다.',
       '',
+      ...(reason ? ['거절 사유', reason, ''] : []),
       '신청 결과에 대해 문의하실 사항이 있으면 이 메일에 답장해 주세요.'
     ]
   };
@@ -114,6 +116,7 @@ function decisionMessage_(status) {
       '노란 집 교사 권한이 회수되어 학급 관리와 제출 기록 열람이 중지되었습니다.',
       '열어 두신 수업 코드로는 학생들이 새 기록을 제출할 수 없습니다. 기존 제출 기록은 보관됩니다.',
       '',
+      ...(reason ? ['회수 사유', reason, ''] : []),
       '권한 회수에 대해 문의하실 사항이 있으면 이 메일에 답장해 주세요.'
     ]
   };
@@ -125,11 +128,11 @@ function notifyTeacher_(queued, store) {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) throw new Error('알 수 없는 신청입니다.');
   const path = '/teacherAccess/' + uid;
   // 발송 전 결정이 바뀌면 이전 안내는 건너뛰고 다음 실행에서 새 결정을 처리한다.
-  const current = firestore_(path + '?mask.fieldPaths=email&mask.fieldPaths=status&mask.fieldPaths=approvalMail&mask.fieldPaths=reviewedAt');
+  const current = firestore_(path + '?mask.fieldPaths=email&mask.fieldPaths=status&mask.fieldPaths=approvalMail&mask.fieldPaths=reviewedAt&mask.fieldPaths=decisionReason');
   const fields = current.fields;
   const reviewed = fields.reviewedAt?.timestampValue;
   const status = fields.status?.stringValue;
-  const message = decisionMessage_(status);
+  const message = decisionMessage_(status, fields.decisionReason?.stringValue);
   if (!message || !reviewed || reviewed !== queued.fields.reviewedAt.timestampValue || !current.updateTime ||
       queued.updateTime !== current.updateTime ||
       fields.approvalMail?.stringValue !== 'queued') return false;
@@ -152,9 +155,10 @@ function notifyTeacher_(queued, store) {
     // 전송 후 Firestore만 실패한 경우, 다음 실행은 상태 기록만 재시도한다.
     store.setProperty(receipt, decision);
   }
+  // 발송 완료를 기록할 때 같은 결정의 임시 사유도 삭제한다.
   firestore_(':commit', { writes: [{
     update: { name: current.name, fields: { approvalMail: { stringValue: 'sent' } } },
-    updateMask: { fieldPaths: ['approvalMail'] },
+    updateMask: { fieldPaths: ['approvalMail', 'decisionReason'] },
     currentDocument: { updateTime: current.updateTime }
   }] });
   store.deleteProperty(receipt);

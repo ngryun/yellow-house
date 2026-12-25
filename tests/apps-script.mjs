@@ -11,6 +11,7 @@ const api = 'https://firestore.googleapis.com/v1/' + root;
 const token = 'mock-oauth-token';
 const sent = [], pending = [], triggers = [], properties = new Map();
 const approvals = new Map(), attempts = [];
+const assertNoReason = (...values) => assert.doesNotMatch(JSON.stringify(values), /검증용사유/);
 let user = 'student@example.org', busy = false, locked = false, failMail = false, failQuery = false;
 let queries = 0, quota = 100;
 let beforeRead, failRecipient, failCommit = false;
@@ -37,7 +38,7 @@ const ScriptApp = {
 };
 const store = {
   getProperty: key => properties.get(key) ?? null,
-  setProperty(key, value) { properties.set(key, String(value)); return this; },
+  setProperty(key, value) { assertNoReason(key, value); properties.set(key, String(value)); return this; },
   deleteProperty(key) { properties.delete(key); return this; }
 };
 const lock = {
@@ -52,12 +53,13 @@ function approvalRequest(url, options) {
   const doc = approvals.get(pathname.slice('/v1/'.length));
   assert.ok(doc, '요청 대상은 조회된 승인 신청이어야 합니다.');
   assert.equal((options.method || 'get').toLowerCase(), 'get');
-  assert.deepEqual(searchParams.getAll('mask.fieldPaths').sort(), ['approvalMail', 'email', 'reviewedAt', 'status']);
+  assert.deepEqual(searchParams.getAll('mask.fieldPaths').sort(), ['approvalMail', 'decisionReason', 'email', 'reviewedAt', 'status']);
   beforeRead?.(doc);
   return response(doc);
 }
 function fetch(url, options) {
   assert.ok(!url.includes(token));
+  assertNoReason(decodeURIComponent(url), options);
   assert.equal(options.headers.Authorization, 'Bearer ' + token);
   if (url === api + '/system/admin?mask.fieldPaths=email') {
     assert.equal((options.method || 'get').toLowerCase(), 'get');
@@ -70,11 +72,12 @@ function fetch(url, options) {
     const doc = approvals.get(writes[0].update.name);
     assert.deepEqual(writes, [{
       update: { name: doc.name, fields: { approvalMail: { stringValue: 'sent' } } },
-      updateMask: { fieldPaths: ['approvalMail'] },
+      updateMask: { fieldPaths: ['approvalMail', 'decisionReason'] },
       currentDocument: { updateTime: doc.updateTime }
     }]);
     if (failCommit) return response({ error: { status: 'UNAVAILABLE' } }, 503);
     doc.fields.approvalMail.stringValue = 'sent';
+    delete doc.fields.decisionReason;
     return response({ writeResults: [{}] });
   }
   assert.equal(url, api + ':runQuery');
@@ -97,24 +100,37 @@ function fetch(url, options) {
   if (failQuery) return response({ error: { message: 'unavailable' } }, 503);
   return response(pending.length ? pending.map(document => ({ document })) : [{ readTime: new Date().toISOString() }]);
 }
-function sendEmail(message, subject, body) {
-  const mail = typeof message === 'string' ? { to: message, subject, body } : message;
+function sendEmail(message, subject, text) {
+  const mail = typeof message === 'string' ? { to: message, subject, body: text } : message;
   attempts.push(mail.to);
   if (failMail || mail.to === failRecipient) throw new Error('mail unavailable');
   assert.ok(locked);
   if (!approvals.size) assert.equal(mail.to.toLowerCase(), owner);
-  assert.ok(!mail.cc && !mail.bcc);
+  assert.ok(!mail.cc && !mail.bcc && !mail.htmlBody);
+  const { body, ...headers } = mail;
+  assertNoReason(headers);
   if (mail.to.toLowerCase() === owner) {
-    assert.ok(mail.body.includes(teacherPage));
+    assertNoReason(body);
+    assert.ok(body.includes(teacherPage));
   } else {
     const doc = [...approvals.values()].find(entry => entry.fields.email.stringValue === mail.to);
     assert.ok(doc, '개별 안내 수신자는 신청 시 인증한 이메일과 일치해야 합니다.');
     const status = doc.fields.status.stringValue;
     const expected = { approved: /승인/, rejected: /거절/, revoked: /회수/ };
     assert.match(mail.subject, expected[status]);
-    assert.match(mail.body, expected[status]);
-    assert.equal(mail.body.includes(teacherPage), status === 'approved');
-    assert.doesNotMatch(mail.subject + mail.body, /@example.org/);
+    assert.match(body, expected[status]);
+    assert.equal(body.includes(teacherPage), status === 'approved');
+    assert.doesNotMatch(mail.subject + body, /@example.org/);
+    const reason = doc.fields.decisionReason?.stringValue.trim();
+    if (reason && status !== 'approved') {
+      const title = status === 'rejected' ? '거절 사유' : '회수 사유';
+      const section = '\n' + title + '\n' + reason + '\n';
+      assert.ok(body.includes(section), '사유를 줄바꿈과 함께 일반 텍스트로 보냅니다.');
+      assertNoReason(body.replace(section, ''));
+    } else {
+      assert.doesNotMatch(body, /거절 사유|회수 사유/);
+      assertNoReason(body);
+    }
   }
   assert.doesNotMatch(JSON.stringify(mail), /private-id|mock-oauth-token|teacherAccess/);
   sent.push(mail);
@@ -122,6 +138,7 @@ function sendEmail(message, subject, body) {
 function run(name) {
   try {
     runInNewContext(source + '\n' + name + '();', {
+      console: { log: assertNoReason, warn: assertNoReason, error: assertNoReason },
       Session: { getEffectiveUser: () => ({ getEmail: () => user }) },
       ScriptApp, UrlFetchApp: { fetch }, LockService: { getScriptLock: () => lock },
       PropertiesService: { getScriptProperties: () => store },
@@ -241,6 +258,22 @@ for (const doc of skipped) {
   approvals.delete(doc.name);
 }
 
+// 개별 사유는 해당 교사의 본문에만 포함하고, 빈 사유와 승인 메일에서는 생략한다.
+const personal = [
+  [decision('reason-reject', 22, 'rejected'), '  검증용사유 1\n<소속> & 이름을 확인해 주세요.  '],
+  [decision('reason-revoke', 22, 'revoked'), '검증용사유 2\nBcc: hidden@example.net'],
+  [decision('blank-reject', 22, 'rejected'), ' \n\t '],
+  [decision('blank-revoke', 22, 'revoked'), ''],
+  [approve('reason-approve', 22), '검증용사유 3']
+];
+for (const [doc, reason] of personal) doc.fields.decisionReason = { stringValue: reason };
+check(); check();
+for (const [doc] of personal) {
+  assert.equal(sent.filter(mail => mail.to === doc.fields.email.stringValue).length, 1);
+  assert.equal(mailState(doc), 'sent');
+  assert.ok(!('decisionReason' in doc.fields));
+}
+
 // 다음 실행 전에 결정이 바뀌면 최종 결과만 전달한다.
 decision('resumed', 16, 'rejected');
 approve('resumed', 17);
@@ -266,24 +299,30 @@ for (const [id, oldStatus, newStatus] of [
 
 // 한 명의 발송 실패가 다른 교사의 메일과 재시도 상태에 영향을 주지 않는다.
 const retry = decision('retry', 6, 'rejected'), ok = decision('ok', 7, 'revoked');
+retry.fields.decisionReason = { stringValue: '검증용사유 재시도' };
 apply(6);
 failRecipient = 'retry@example.org';
 assert.throws(check); failRecipient = undefined;
 assert.equal(sent.filter(mail => mail.to.toLowerCase() === owner).length, 5);
 assert.equal(mailState(retry), 'queued');
+assert.equal(retry.fields.decisionReason.stringValue, '검증용사유 재시도');
 assert.equal(mailState(ok), 'sent');
 check(); check();
 assert.equal(deliveries('ok'), 1);
 assert.equal(deliveries('retry'), 1);
+assert.ok(!('decisionReason' in retry.fields));
 
 // 발송 직후 Firestore 기록이 실패하면 다음 실행에서는 저장만 재시도한다.
 const delayed = decision('delayed', 8, 'revoked');
+delayed.fields.decisionReason = { stringValue: '검증용사유 저장 실패' };
 failCommit = true; assert.throws(check); failCommit = false;
 assert.equal(deliveries('delayed'), 1);
 assert.equal(mailState(delayed), 'queued');
+assert.equal(delayed.fields.decisionReason.stringValue, '검증용사유 저장 실패');
 check(); check();
 assert.equal(deliveries('delayed'), 1);
 assert.equal(mailState(delayed), 'sent');
+assert.ok(!('decisionReason' in delayed.fields));
 
 // 저장 실패 직후 회수와 재승인이 일어나면 이전 발송 이력으로 새 승인을 건너뛰지 않는다.
 approve('changed', 13);
@@ -317,4 +356,4 @@ assert.throws(check);
 assert.equal(attempts.length, count);
 run('stopNotifications');
 assert.deepEqual(triggers, [unrelated]);
-console.log('PASS · admin digest, approval, rejection, revocation, supersession, reapproval, privacy, lock, quota, retries, stop');
+console.log('PASS · admin digest, approval, rejection, revocation, optional reasons, supersession, reapproval, privacy, lock, quota, retries, stop');

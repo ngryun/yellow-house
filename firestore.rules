@@ -46,6 +46,13 @@ service cloud.firestore {
           || (previous in ['rejected', 'revoked'] && next == 'approved');
       }
 
+      function validReason() {
+        let data = request.resource.data;
+        return !('decisionReason' in data)
+          || (data.status in ['rejected', 'revoked']
+            && data.decisionReason is string && data.decisionReason.size() <= 500);
+      }
+
       allow get: if (verified() && request.auth.uid == uid) || admin();
       allow list: if admin();
       allow create: if verified() && request.auth.uid == uid
@@ -59,10 +66,10 @@ service cloud.firestore {
       // 승인, 거절, 회수와 동시에 해당 결정의 안내 메일을 예약한다.
       // 발송 완료는 서버에서만 기록하며 수신 주소는 신청 당시의 인증 이메일로 고정한다.
       allow update: if admin() && request.auth.uid != uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedAt', 'approvalMail'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedAt', 'approvalMail', 'decisionReason'])
         && request.resource.data.reviewedAt == request.time
         && request.resource.data.approvalMail == 'queued'
-        && validDecision();
+        && validDecision() && validReason();
     }
 
     function label(value) {

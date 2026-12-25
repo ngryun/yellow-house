@@ -25,14 +25,14 @@ async function request(url, { user, body, status = 200, method = body ? 'POST' :
 const account = (action, body) => request(auth + '/identitytoolkit.googleapis.com/v1/accounts:' + action + '?key=demo', { body });
 const read = (path, user, status) => request(db + '/' + path, { user, status });
 const remove = (path, user, status) => request(db + '/' + path, { method: 'DELETE', user, status });
-function write(path, user, data, timestamp, status) {
+function write(path, user, data, timestamp, status, deleteFields = []) {
   const fields = Object.fromEntries(Object.entries(data).map(([key, value]) => {
     const type = { number: 'integerValue', string: 'stringValue', boolean: 'booleanValue' }[typeof value];
     return [key, { [type]: value }];
   }));
   const write = { update: { name: root + '/' + path, fields } };
   if (timestamp) write.updateTransforms = [{ fieldPath: timestamp, setToServerValue: 'REQUEST_TIME' }];
-  if (!timestamp || timestamp === 'reviewedAt') write.updateMask = { fieldPaths: Object.keys(fields) };
+  if (!timestamp || timestamp === 'reviewedAt') write.updateMask = { fieldPaths: [...Object.keys(fields), ...deleteFields] };
   return request(db + ':commit', { user, status, body: { writes: [write] } });
 }
 const classPath = user => 'teachers/' + user.localId + '/classes/' + classId;
@@ -55,7 +55,7 @@ async function checkMail(user, decision, state = 'queued') {
 function markSent(record, status = 200) {
   const writes = [{
     update: { name: record.name, fields: { approvalMail: { stringValue: 'sent' } } },
-    updateMask: { fieldPaths: ['approvalMail'] },
+    updateMask: { fieldPaths: ['approvalMail', 'decisionReason'] },
     currentDocument: { updateTime: record.updateTime }
   }];
   return request(db + ':commit', { user: server, body: { writes }, status });
@@ -94,7 +94,7 @@ await write(access(student), student, application(owner), 'requestedAt', 403);
 await write(access(stranger), owner, application(owner), 'requestedAt', 403);
 for (const override of [{ status: 'approved' }, { status: 'admin' }, { status: 'rejected' }, { status: 'revoked' },
   { email: admin.email }, { role: 'admin' },
-  { approvalMail: 'queued' }, { approvalMail: 'sent' },
+  { approvalMail: 'queued' }, { approvalMail: 'sent' }, { decisionReason: '신청자 입력' },
   { name: '가'.repeat(41) }, { school: '가'.repeat(81) }]) {
   await write(access(owner), owner, { ...application(owner), ...override }, 'requestedAt', 403);
 }
@@ -117,6 +117,7 @@ const approve = { status: 'approved', approvalMail: 'queued' };
 await write(access(owner), admin, approve, null, 403);
 await write(access(owner), admin, { status: 'approved' }, 'reviewedAt', 403);
 await write(access(owner), admin, { ...approve, email: stranger.email }, 'reviewedAt', 403);
+await write(access(owner), admin, { ...approve, decisionReason: '승인 사유' }, 'reviewedAt', 403);
 await write(access(owner), admin, { ...approve, approvalMail: 'sent' }, 'reviewedAt', 403);
 await write(access(owner), admin, { ...approve, approvalMail: 'cancelled' }, 'reviewedAt', 403);
 await review(admin, owner, 'revoked', 403);
@@ -139,20 +140,40 @@ await review(admin, owner, 'rejected', 403);
 await write(access(owner), admin, { status: 'revoked', approvalMail: 'cancelled' }, 'reviewedAt', 403);
 await write(access(owner), admin, { status: 'revoked', approvalMail: 'queued', email: stranger.email }, 'reviewedAt', 403);
 
+// 사유를 입력하지 않는 기존 방식으로도 거절 메일을 예약할 수 있다.
+const applicant = await teacher();
+await write(access(applicant), applicant, application(applicant), 'requestedAt');
+await review(admin, applicant, 'rejected');
+assert.ok(!('decisionReason' in (await checkMail(applicant, 'rejected')).fields));
+
 // 신청 거절은 대기 중에만 가능하다. 재승인하면 이전 메일의 완료 처리가 차단된다.
 await write(access(stranger), stranger, application(stranger), 'requestedAt');
 await review(stranger, stranger, 'rejected', 403);
 await write(access(stranger), admin, { status: 'rejected', approvalMail: 'queued', email: owner.email }, 'reviewedAt', 403);
 await write(access(stranger), admin, { status: 'rejected', approvalMail: 'sent' }, 'reviewedAt', 403);
-await review(admin, stranger, 'rejected');
+const reject = { status: 'rejected', approvalMail: 'queued', decisionReason: '가'.repeat(500) };
+for (const decisionReason of [false, 42, '가'.repeat(501)]) {
+  await write(access(stranger), admin, { ...reject, decisionReason }, 'reviewedAt', 403);
+}
+for (const actor of [stranger, owner, student, undefined]) {
+  await write(access(stranger), actor, reject, 'reviewedAt', 403);
+}
+await write(access(stranger), admin, reject, 'reviewedAt');
 const rejected = await checkMail(stranger, 'rejected');
+assert.equal(rejected.fields.decisionReason.stringValue, reject.decisionReason);
+await read(access(stranger), owner, 403);
+await write(access(stranger), admin, { decisionReason: '변경' }, 'reviewedAt', 403);
+await write(access(stranger), stranger, { decisionReason: '변경' }, 'reviewedAt', 403);
 await review(admin, stranger, 'rejected', 403);
 await review(admin, stranger, 'revoked', 403);
 await review(stranger, stranger, 'approved', 403);
 await write(classPath(stranger), stranger, { name: '학급' }, 'createdAt', 403);
-await review(admin, stranger, 'approved');
+// 재승인 시 이전 사유를 남긴 채 승인 메일을 예약할 수 없다.
+await review(admin, stranger, 'approved', 403);
+await write(access(stranger), admin, approve, 'reviewedAt', 200, ['decisionReason']);
 await markSent(rejected, 400);
 const reapproved = await checkMail(stranger, 'approved');
+assert.ok(!('decisionReason' in reapproved.fields));
 for (const actor of [student, stranger, undefined]) await read(access(owner), actor, 403);
 for (const actor of [student, owner, stranger, undefined]) await read('teacherAccess', actor, 403);
 for (const actor of [owner, stranger, admin]) await remove(access(owner), actor, 403);
@@ -182,11 +203,15 @@ for (const path of [group, lesson, reports, report]) {
   for (const actor of [student, stranger, admin, undefined]) await read(path, actor, 403);
 }
 for (const actor of [student, stranger, admin]) await remove(report, actor, 403);
-await review(admin, stranger, 'revoked');
+const revoke = { status: 'revoked', approvalMail: 'queued', decisionReason: '소속 변경\n관리자에게 문의해 주세요.' };
+await write(access(stranger), admin, { ...revoke, decisionReason: '가'.repeat(501) }, 'reviewedAt', 403);
+await write(access(stranger), admin, revoke, 'reviewedAt');
 await markSent(reapproved, 400);
 const revoked = await checkMail(stranger, 'revoked');
+assert.equal(revoked.fields.decisionReason.stringValue, revoke.decisionReason);
 await markSent(revoked);
-await checkMail(stranger, 'revoked', 'sent');
+const sentRevocation = await checkMail(stranger, 'revoked', 'sent');
+assert.ok(!('decisionReason' in sentRevocation.fields));
 await review(admin, stranger, 'revoked', 403);
 await review(admin, stranger, 'rejected', 403);
 
@@ -220,4 +245,4 @@ await write(report, student, { ...entry, revision: 4 }, 'submittedAt', 403);
 await write(reports + '/' + randomBytes(16).toString('hex'), student, entry, 'submittedAt', 403);
 await read(report, owner, 200);
 await remove(report, owner, 200);
-console.log('PASS · admin binding, rejection, approval, revocation, legacy restoration, mail queue and stale writes, class privacy, submissions, revision, size, closure, deletion');
+console.log('PASS · admin binding, rejection, approval, revocation, optional decision reasons, legacy restoration, mail queue and stale writes, class privacy, submissions, revision, size, closure, deletion');
