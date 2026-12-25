@@ -3758,7 +3758,9 @@ function openSubmission() {
 function teacherMailHelp() {
   const project = firebaseConfig.projectId;
   const sender = 'noreply@' + project + '.firebaseapp.com';
-  const subjects = '{subject:"' + project + '의 이메일을 인증하세요" subject:"' + project + '의 비밀번호 재설정"}';
+  // Firebase가 공개 앱 이름 대신 프로젝트 ID를 넣은 메일도 찾는다.
+  const titles = name => `subject:"${name}의 이메일을 인증하세요" subject:"${name}의 비밀번호 재설정"`;
+  const subjects = `{${titles('노란 집')} ${titles(project)}}`;
   const gmail = 'https://mail.google.com/mail/#';
   const search = gmail + 'search/' + encodeURIComponent('in:anywhere from:' + sender + ' ' + subjects);
   const filter = gmail + 'create-filter/' + new URLSearchParams({ from: sender, has: subjects });
