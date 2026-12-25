@@ -308,6 +308,42 @@ a{color:var(--rose)}
 .card.locked .thumb{color:var(--line-2);font-family:var(--f-display);font-size:2rem}
 .card a{font-size:.86rem}
 
+/* 그림 대화와 편지 */
+.dialogue-invite,.postbox{display:grid;gap:12px;text-align:left;width:100%;padding:16px 18px;background:var(--panel-2);border:1px solid var(--line-2);border-radius:12px}
+.dialogue-invite{max-width:56ch;justify-items:start}
+.dialogue-invite .btn{border-color:var(--rose);color:var(--rose)}
+.dialogue-title{font:1.32rem/1.45 var(--f-display);margin:0;text-wrap:pretty;word-break:keep-all;overflow-wrap:anywhere}
+.dialogue-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:center}
+.dialogue-pair figure{margin:0;min-width:0}
+.dialogue-pair figcaption{margin-top:9px;color:var(--muted);font-size:.9rem;line-height:1.4;word-break:keep-all;overflow-wrap:anywhere}
+.detail-pick{display:block;position:relative;width:100%;padding:0;border:0;background:none;cursor:crosshair;box-shadow:0 0 0 3px var(--frame-hi);touch-action:manipulation}
+.detail-pick canvas{width:100%;display:block;height:auto;box-shadow:none;border-radius:0;max-width:none}
+.detail-pin,.detail-pick:focus-visible::after{position:absolute;left:var(--x);top:var(--y);transform:translate(-50%,-50%);width:25px;height:25px;pointer-events:none;border-radius:50%;border:2px solid var(--ground);box-shadow:0 0 0 2px white,0 2px 8px #0009}
+.detail-pin{display:grid;place-items:center;font:500 14px/1 var(--f-mono);background:var(--rose);color:var(--rose-ink)}
+.detail-pick:focus-visible:not([aria-disabled="true"])::after{content:"";width:33px;height:33px;border-style:dashed}
+.detail-pick[aria-disabled="true"]{cursor:default}
+.dialogue-invite,.dialogue-tools,.writing,.postbox,#pick-help{word-break:keep-all;overflow-wrap:anywhere}
+.dialogue-pair:focus-within .detail-pick:focus-visible{outline-offset:6px}
+.dialogue-tools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.dialogue-tools p{flex:1 1 240px}
+.dialogue-list,.writing{display:grid;gap:10px}
+.dialogue-list button{display:grid;text-align:left;gap:4px;min-width:0;border:1px solid var(--line-2);border-radius:10px;padding:12px 16px;background:var(--panel-2);overflow-wrap:anywhere}
+.dialogue-list button:hover{border-color:var(--rose)}
+.dialogue-label{color:var(--rose);font-size:.9rem}
+.writing textarea,.postbox select{display:block;width:100%;min-width:0;border:1px solid var(--line-2);border-radius:8px;background:var(--ground);color:var(--text);padding:10px 12px;font:inherit;font-size:1rem}
+.writing textarea{resize:vertical;line-height:1.6}
+.writing textarea::placeholder{color:var(--muted)}
+.writing label{display:grid;gap:6px;min-width:0}
+.postbox{grid-template-columns:minmax(0,1fr);background:var(--panel)}
+.postbox p{margin:0}
+.postbox .paper{display:grid;gap:12px;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+.postbox .paper p+p{border-top:1px solid var(--paper-line);padding-top:12px}
+.postbox .fact{overflow-wrap:anywhere}
+.postbox .tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.postbox .tabs button{padding:0 2px;font-size:.9rem}
+.postbox .tabs [aria-pressed="true"]{background:var(--paper);color:var(--paper-ink)}
+@media(max-width:600px){.dialogue-pair.wide{grid-template-columns:minmax(0,1fr)}.dialogue-invite,.postbox{padding:14px}}
+
 /* 엔딩 */
 .ending{display:grid;gap:22px}
 .ending .pano{border-radius:12px;overflow:hidden;aspect-ratio:3/1;max-width:100%}
@@ -488,7 +524,7 @@ const fresh = () => ({ v: 1, phase: 'title', name: '', elapsed: 0, hints: 0, roo
 let S = fresh();
 function load() { try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.v === 1) return s; } catch (e) {} return null; }
 let saveT = 0;
-function save() { if (S.phase === 'title') return; try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
+function save() { if (S.phase === 'title') return false; try { localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) { return false; } }
 function clearSave() { try { localStorage.removeItem(KEY); } catch (e) {} }
 
 /* ================= 데이터 ================= */
@@ -755,6 +791,8 @@ function openSheet(title, kicker, build, cls) {
   $('#sheet-title').textContent = title; $('#sheet-kicker').textContent = kicker || '';
   if ($('#overlay').hidden) lastFocus = document.activeElement;
   build(body);
+  // 수첩과 그림 대화를 오갈 때 닫힌 화면의 큰 그림을 계속 보관하지 않는다.
+  for (const entry of painted) if (!entry.c.isConnected) painted.delete(entry);
   $('#overlay').hidden = false; document.body.classList.add('modal-open');
   $('#overlay').scrollTop = 0; $('#sheet-close').focus({ preventScroll: true });
 }
@@ -785,20 +823,165 @@ function chipRow(list, sel, onPick) {
   draw(); return { el: row, draw };
 }
 
+/* 별을 얻고 나면, 같은 작품을 서로 다르게 읽고 다음 장면에 적용한다. */
+const DIALOGUES = {
+  atelier: {
+    pair: ['potato', 'yellowhouse'],
+    ask: '두 그림에서 빛이 가장 먼저 눈에 들어오는 곳은 어디인가요?',
+    connect: '등잔과 햇빛 주위에 어떤 색이 있나요? 주변 색이 빛의 느낌을 어떻게 바꾸는지 이야기해 보세요.',
+    idea: '주변의 색에 따라 같은 빛도 다르게 보일 수 있어요.',
+    apply: '아침과 저녁의 우리 교실을 그린다면, 창가와 벽의 색을 각각 어떻게 바꿀까요?'
+  },
+  attic: {
+    pair: ['hiroShower', 'bridgeVG'],
+    ask: '어느 그림에서 빗소리가 더 크게 들리는 것 같나요?',
+    connect: '각자 짚은 곳을 다른 그림에서도 찾아보세요. 빈센트가 그대로 둔 것과 바꾼 것 중 무엇이 빗소리에 영향을 주었나요?',
+    idea: '같은 장면을 옮겨 그려도 선과 색을 바꾸면 새로운 해석이 담겨요.',
+    apply: '친구가 찍은 등굣길 사진을 그림으로 옮긴다면 무엇을 남기고 무엇을 바꿀까요?'
+  },
+  guest: {
+    pair: ['vgChair', 'gauguinChair'],
+    ask: '빈 의자의 주인은 저녁을 어떻게 보낼까요?',
+    connect: '친구가 짚은 물건을 내 단서와 이어 보세요. 두 의자의 물건을 서로 바꾸면 주인에 대한 생각도 달라질까요?',
+    idea: '사람이 쓰는 물건과 그 배치만으로도 그 사람의 생활을 보여 줄 수 있어요.',
+    apply: '내가 없는 내 방을 그려 보세요. 어떤 물건을 어디에 두면 나다운 모습이 드러날까요?'
+  },
+  bedroom: {
+    pair: ['bedroom', 'yellowhouse'],
+    ask: '어느 공간에서 더 편히 쉴 수 있을 것 같나요?',
+    connect: '표시한 곳의 색면과 그림자를 비교해 보세요. 거리의 짙은 그림자를 침실에 들여오면 어떤 느낌일까요?',
+    idea: '색을 평평하게 칠할지, 그림자로 깊이를 줄지에 따라 공간의 분위기가 달라져요.',
+    apply: '학교에 작은 쉼터를 그린다면 어디를 한 가지 색으로 넓게 칠하고, 그림자는 어디에 둘까요?'
+  },
+  cafe: {
+    pair: ['terrace', 'nightcafe'],
+    ask: '두 카페 중 어디에 더 오래 머물고 싶나요?',
+    connect: '선택한 곳에서 나란히 놓인 두 색을 찾아보세요. 같은 보색 대비가 두 공간에서 어떻게 다르게 느껴지나요?',
+    idea: '어떤 보색을 얼마나 넓게 나란히 놓느냐에 따라 같은 장소도 다르게 느껴져요.',
+    apply: '학교 축제의 밤을 그린다면, 운동장과 무대에 어떤 색을 짝지어 어떤 기분을 전할까요?'
+  },
+  asylum: {
+    pair: ['starry', 'crows'],
+    ask: '하늘과 밀밭에서 무엇이 어느 쪽으로 움직이는 것 같나요?',
+    connect: '친구가 짚은 곳에서 붓질을 손가락으로 따라가 보세요. 방향이나 길이가 달라지면 움직임의 빠르기도 달라 보이나요?',
+    idea: '붓질의 방향과 길이로 눈에 보이지 않는 움직임을 표현할 수 있어요.',
+    apply: '교실 창밖으로 바람이 지나갑니다. 어떤 것에 어떤 방향의 붓질을 남기면 바람이 보일까요?'
+  },
+  wheat: {
+    pair: ['crows', 'roots'],
+    ask: '그림만 보고 두 작품 중 어느 쪽을 나중에 그렸는지 알 수 있을까요?',
+    connect: '표시한 곳에서 직접 본 것과 추측한 것을 나눠 말해 보세요. 순서를 확인하려면 어떤 기록을 더 찾아야 할까요?',
+    idea: '그림에서 관찰한 사실과 해석을 구분하고, 기록에 비추어 추측을 검토해요.',
+    apply: '운동장이 텅 빈 사진을 보고 친구가 “오늘은 휴일이야”라고 했어요. 보이는 것과 추측, 확인할 자료를 나눠 써 볼까요?'
+  }
+};
+
+function saveWriting(status) {
+  const message = save() ? '이 기기에 저장했습니다. ‘처음부터 다시’를 누르면 지워집니다.' : '브라우저에 저장할 수 없습니다. 나가기 전에 화면을 캡처해 주세요.';
+  if (status.textContent !== message) status.textContent = message;
+}
+function writingField(label, value, placeholder, limit, rows, edit) {
+  const area = h('textarea', { rows, maxlength: limit, placeholder, autocomplete: 'off' });
+  area.value = value || '';
+  area.addEventListener('input', () => edit(area.value));
+  return h('label', null, label, area);
+}
+
+function openDialogue(room, back) {
+  const q = DIALOGUES[room];
+  $('#toasts').replaceChildren();
+  if (q.pair.some(id => !S.cards.includes(id))) addCards(...q.pair);
+  const all = S.dialogues || (S.dialogues = {});
+  const entry = all[room] || (all[room] = { marks: [], thought: '' });
+  openSheet('그림 대화', STARS[room].title, b => {
+    const status = h('p', { class: 'muted small', role: 'status' }, '표시와 글은 이 기기에만 저장됩니다. 실명은 쓰지 마세요.');
+    const turn = h('p', { 'aria-live': 'polite' });
+    const undo = h('button', { class: 'btn small', type: 'button', onclick: () => {
+      entry.marks.pop(); update(); saveWriting(status);
+    } }, '마지막 표시 취소');
+    const hide = h('button', { class: 'btn small', type: 'button', onclick: () => {
+      const pins = b.querySelectorAll('.detail-pin');
+      const hidden = !pins[0].hidden;
+      pins.forEach(pin => pin.hidden = hidden);
+      hide.textContent = hidden ? '표시 다시 보기' : '표시 숨기기';
+    } }, '표시 숨기기');
+    const position = ({ x, y }) => ({ '--x': x + '%', '--y': y + '%' });
+    const pictures = q.pair.map(id => {
+      const cd = CARDS[id];
+      const cursor = { x: 50, y: 50 };
+      const btn = h('button', { class: 'detail-pick', type: 'button', style: position(cursor),
+        'aria-label': cd.t + '에 표시하기', 'aria-describedby': 'pick-help'
+      }, artCanvas(id, null, 720, cd.ar, cd.t));
+      btn.addEventListener('keydown', e => {
+        const move = { ArrowLeft: [-5, 0], ArrowRight: [5, 0], ArrowUp: [0, -5], ArrowDown: [0, 5] }[e.key];
+        if (!move) return;
+        e.preventDefault();
+        cursor.x = clamp(cursor.x + move[0], 0, 100);
+        cursor.y = clamp(cursor.y + move[1], 0, 100);
+        btn.style.setProperty('--x', cursor.x + '%'); btn.style.setProperty('--y', cursor.y + '%');
+      });
+      btn.addEventListener('click', e => {
+        if (entry.marks.length === 4) return;
+        const rect = btn.getBoundingClientRect();
+        const x = e.detail ? (e.clientX - rect.left) * 100 / rect.width : cursor.x;
+        const y = e.detail ? (e.clientY - rect.top) * 100 / rect.height : cursor.y;
+        entry.marks.push({ id, x: Math.round(x), y: Math.round(y) });
+        update(); saveWriting(status);
+      });
+      return btn;
+    });
+    const update = () => {
+      const n = entry.marks.length;
+      undo.disabled = !n;
+      hide.disabled = !n; hide.textContent = '표시 숨기기';
+      pictures.forEach((btn, i) => {
+        btn.querySelectorAll('.detail-pin').forEach(pin => pin.remove());
+        btn.setAttribute('aria-disabled', String(n === 4));
+        entry.marks.forEach((mark, index) => {
+          if (mark.id === q.pair[i]) btn.append(h('span', { class: 'detail-pin', style: position(mark), 'aria-hidden': 'true' }, index + 1));
+        });
+      });
+      turn.textContent = !n ? '먼저 한 곳을 누르고, 무엇을 보고 그렇게 생각했는지 말해 보세요.'
+        : n === 1 ? '첫 번째 표시를 남겼어요. 다음 친구가 단서를 짚고, 앞의 생각에 자신의 해석을 더해 주세요.'
+        : '단서 ' + n + '곳을 찾았어요. ' + (n < 4 ? '다음 친구도 표시하거나 함께 이야기를 나눠 보세요.' : '서로의 표시를 따라 그림을 다시 보세요.');
+    };
+    const wide = q.pair.every(id => CARDS[id].ar > 1);
+    b.append(h('h3', { class: 'dialogue-title' }, q.ask),
+      h('p', { id: 'pick-help', class: 'muted small' }, '돌아가며 그림 속 단서를 네 곳까지 짚어 보세요. 혼자라면 두 그림을 번갈아 보세요. 키보드는 방향키와 Enter를 쓰세요.'),
+      h('div', { class: 'dialogue-pair' + (wide ? ' wide' : '') }, pictures.map((btn, i) => {
+        const cd = CARDS[q.pair[i]];
+        return h('figure', null, btn, h('figcaption', null, (cd.by || '빈센트 반 고흐') + ' · 「' + cd.t + '」'));
+      })),
+      h('div', { class: 'dialogue-tools' }, turn, h('div', { class: 'row' }, hide, undo)),
+      fact(q.connect, '서로의 단서 잇기'),
+      h('div', { class: 'writing' }, writingField('우리의 한 문장 · 선택', entry.thought, '친구의 단서를 보고 새로 떠오른 생각이나 서로 다르게 본 점은?', 180, 2, value => {
+        entry.thought = value; saveWriting(status);
+      }), status),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: back }, '돌아가기'),
+        h('button', { class: 'btn', onclick: closeSheet }, S.phase === 'end' ? '엔딩으로 돌아가기' : '계속 탐색하기')));
+    update();
+  });
+}
+
 /* ----- 별 획득 ----- */
 function gainStar(room, paras, extra) {
   if (!S.stars.includes(room)) S.stars.push(room);
   S.solved[room] = true; updateDiscovery(); save();
   const st = STARS[room];
-  openSheet('별을 찾았다', ROOMS[room].name, body => {
+  const show = () => openSheet('별을 찾았다', ROOMS[room].name, body => {
     body.append(h('div', { class: 'reveal' },
       h('div', { class: 'starbig', style: { '--c': st.col }, 'aria-hidden': 'true' }, h('i')),
       h('h3', null, `${st.title} · ${st.name}`),
       h('p', { class: 'muted' }, `별 ${S.stars.length} / 7 · ${st.concept}`),
-      h('div', { class: 'txt' }, paras.map(p => typeof p === 'string' ? h('p', { style: { marginBottom: '.7em' } }, p) : p)),
+      h('div', { class: 'txt' }, paras[0]),
+      h('div', { class: 'dialogue-invite' },
+        p_(DIALOGUES[room].ask),
+        h('button', { class: 'btn', onclick: () => openDialogue(room, show) }, '그림 대화 · 함께 짚어 보기')),
+      h('div', { class: 'txt' }, paras.slice(1).map(p => typeof p === 'string' ? h('p', { style: { marginBottom: '.7em' } }, p) : p)),
       extra || null,
       h('button', { class: 'btn primary', onclick: closeSheet }, '계속 탐색하기')));
   });
+  show();
 }
 
 /* ================= 아틀리에 ================= */
@@ -867,7 +1050,7 @@ function openOrder() {
       addNote('그림 순서를 맞추자 액자 아래 글자 J·A·U·N·E. 계단 문 자물쇠에 넣어 보자.', 'atelier');
       setMsg(m, '딸깍. 모든 그림이 제자리를 찾았다.', 'good'); go.hidden = true; draw(); reveal();
     });
-    b.append(p_('그림 다섯 점이 뒤죽박죽 걸려 있다. 빈센트가 그린 순서대로 왼쪽부터 다시 거세요. 그림을 하나 누른 뒤 다른 그림을 누르면 자리가 바뀝니다. ◀ ▶ 버튼으로도 옮길 수 있습니다.'), grid, h('div', { class: 'row' }, S.flags.ordered ? null : go), m, after);
+    b.append(p_('각자 가장 오래된 그림을 고르고, 어떤 색이나 소재를 보고 그렇게 생각했는지 비교해 보세요. 빈센트가 그린 순서대로 왼쪽부터 다시 거세요. 그림 두 점을 차례로 누르거나 ◀ ▶ 버튼으로 옮길 수 있습니다.'), grid, h('div', { class: 'row' }, S.flags.ordered ? null : go), m, after);
     if (S.flags.ordered) { go.hidden = true; reveal(); }
   });
 }
@@ -960,7 +1143,7 @@ function openCompare() {
       addCards('hiroPlum', 'hiroShower', 'plumVG', 'bridgeVG'); addNote('모사와 재해석: 테두리와 글자를 더하고, 색을 강하게, 붓 자국이 보이게.', 'attic');
       gainStar('attic', ['두 쌍의 그림이 겹쳐지며 주홍빛 별 하나가 판화 상자 위로 떠올랐다.', '빈센트는 원작의 구도와 인물, 날씨를 거의 그대로 따랐다. 대신 글자가 든 테두리를 둘러 ‘일본풍’을 더 강조하고, 색을 훨씬 강렬하게 바꾸고, 판화의 매끈한 색면을 굵은 붓질로 옮겼다.', '베끼는 일은 흉내가 아니라 공부였다. 이렇게 익힌 평평한 색면과 강한 윤곽은 아를에서 그린 「침실」 같은 그림에 다시 나타난다.']);
     });
-    b.append(p_('원작과 모사를 나란히 놓고 보세요. 아래 문장 가운데 두 쌍 모두에 해당하는 ‘달라진 점’만 고르세요.'), tabs, view, list, h('div', { class: 'row' }, go), m);
+    b.append(p_('한 사람이 매화 정원에서 찾은 차이를 말하면 다른 사람이 빗속의 다리에서도 찾아보세요. 두 쌍 모두에 해당하는 ‘달라진 점’만 고르세요.'), tabs, view, list, h('div', { class: 'row' }, go), m);
   });
 }
 function openPrintBox() {
@@ -1059,7 +1242,7 @@ function openChairs() {
       gainStar('guest', ['마지막 물건을 올려놓자 고갱의 의자 방석 밑에서 열쇠 하나가 떨어졌다. 꼬리표에 ‘현관 · 포룸 광장으로’라고 적혀 있다. 그리고 노란 별 하나가 의자 위로 떠올랐다.', '빈센트의 의자는 낮의 햇빛 속에 있다. 소박한 나무 의자 위에 파이프와 담배. 바닥에는 싹이 난 양파 상자. 손으로 일하는 사람의 하루다.', '고갱의 의자는 밤의 가스등 아래 있다. 우아한 팔걸이의자 위에 촛불과 소설책. 상상과 문학을 사랑한 친구의 자리다. 사람을 그리지 않고도 물건만으로 두 사람의 성격을 그렸다.'], reveal() || after);
     });
     if (done) { b.append(p_('두 의자에 물건이 모두 놓였다.'), seats, after); reveal(); return; }
-    b.append(p_('물건을 하나 고른 뒤 어울리는 의자의 ‘여기에 놓기’를 누르세요. 의자마다 그린 때(낮·밤)도 고르세요. 놓은 물건은 다시 골라 다른 의자로 옮길 수 있습니다.'), items, seats, h('div', { class: 'row' }, go), m);
+    b.append(p_('한 사람은 물건을 고르고 다른 사람은 편지나 쪽지에서 주인을 짐작할 단서를 찾아보세요. 의자의 ‘여기에 놓기’를 누른 뒤 낮과 밤도 고르세요. 놓은 물건은 다시 옮길 수 있습니다.'), items, seats, h('div', { class: 'row' }, go), m);
   });
 }
 
@@ -1165,7 +1348,7 @@ function openRepaint() {
       gainStar('bedroom', ['마지막 문을 라일락으로 칠하자 방 안의 잿빛이 걷히고, 베개 위에 연보라 별 하나가 내려앉았다.', '빈센트는 이 그림에서 그림자를 빼고 색을 평평하게 칠했다. 그 대신 노랑과 보라, 빨강과 초록 같은 보색을 나란히 놓아 방을 밝고 단순하게 만들었다. 그가 바란 것은 보는 사람의 머리가 ‘쉬는’ 그림이었다.', '평평한 색면과 굵은 윤곽선은 그가 다락의 일본 판화에서 배운 것이다.'], after);
     });
     if (done) { b.append(box, h('p', { class: 'msg good' }, '편지 그대로 칠한 침실.'), after); reveal(); return; }
-    b.append(p_('물감을 고른 뒤 그림 속 칠할 곳을 누르세요(아래 목록 버튼으로도 칠할 수 있습니다). 편지에 적힌 색으로 방을 되살리세요.'), box, h('div', { class: 'row' }, shadeBtn), h('p', { class: 'step-lbl' }, '물감'), chips.el, h('p', { class: 'step-lbl' }, '칠할 곳'), regs, h('div', { class: 'row' }, go), m);
+    b.append(p_('편지에 적힌 물감을 고른 뒤 그림이나 목록에서 칠할 곳을 누르세요. 완성하기 전에 그림자를 넣었다 빼며 방의 느낌이 어떻게 달라지는지 서로 말해 보세요.'), box, h('div', { class: 'row' }, shadeBtn), h('p', { class: 'step-lbl' }, '물감'), chips.el, h('p', { class: 'step-lbl' }, '칠할 곳'), regs, h('div', { class: 'row' }, go), m);
     drawRegs();
   });
 }
@@ -1289,7 +1472,7 @@ function openNightPaint() {
       gainStar('cafe', ['붓을 내려놓자 광장의 새까만 하늘이 짙은 파랑으로 바뀌고, 별들이 꽃처럼 피어났다. 차양 끝에 초록 별 하나가 걸렸다.', '빈센트는 검정을 쓰지 않고도 밤을 그렸다. 어두운 하늘에는 파랑을, 그 바로 아래 가스등 불빛에는 맞은편 색인 주황과 노랑을 놓았다. 보색이 서로를 밝혀 주는 따뜻한 밤이다.', '같은 보색이라도 「밤의 카페」의 빨강과 초록은 불안하고 숨 막히는 감정을 만든다. 색은 장면뿐 아니라 감정도 그린다.', '별관으로 가는 문이 열렸다. 생레미와 오베르, 그리고 별의 방으로 갈 수 있다.'], after);
     });
     if (done) { b.append(h('div', { class: 'paint-box' }, cvA), h('div', { class: 'paint-box' }, cvB), after); reveal(); return; }
-    b.append(p_('밑그림 두 장을 칠하세요. 물감을 고른 뒤 그림 속 칠할 곳을 누르거나, 아래 목록의 버튼을 누릅니다.'),
+    b.append(p_('한 사람이 밤하늘의 색을 고르면 다른 사람은 그 옆의 불빛을 돋보이게 할 색을 제안해 보세요. 물감을 고른 뒤 그림이나 목록에서 칠할 곳을 눌러 두 장을 완성하세요.'),
       h('p', { class: 'step-lbl' }, 'A · 포룸 광장의 카페 테라스 (밖)'), h('div', { class: 'paint-box' }, cvA),
       h('p', { class: 'step-lbl' }, 'B · 밤의 카페 (안)'), h('div', { class: 'paint-box' }, cvB),
       h('p', { class: 'step-lbl' }, '물감'), chips.el, h('p', { class: 'step-lbl' }, '칠할 곳'), regs, h('div', { class: 'row' }, go), m);
@@ -1385,7 +1568,7 @@ function openSwirl() {
     };
     if (done) { b.append(grid, h('p', { class: 'msg good' }, '붓질이 하나의 소용돌이로 이어졌다.'), after); reveal(); return; }
     const sc0 = status(); setMsg(m, `이어진 붓질 ${sc0.links} / 22`);
-    b.append(p_('조각을 누르면 시계 방향으로 90도 돕니다. 모든 붓질이 이웃 조각과 끊김 없이 이어지게 하세요. 테두리 밖이나 별·달 조각으로 빠져나가는 붓질이 없어야 합니다.'), grid, m);
+    b.append(p_('한 사람이 붓질을 따라가다 끊긴 곳을 짚으면 다음 사람이 그 자리를 이어 보세요. 조각을 누르면 시계 방향으로 90도 돕니다. 모든 붓질을 이어 테두리 밖이나 별·달 쪽으로 빠져나가지 않게 하세요.'), grid, m);
   });
 }
 
@@ -1419,7 +1602,7 @@ function openMyths() {
       addCards('crows', 'roots'); addNote('사실과 신화: 근거(편지, 장부, 미술관 연구)로 확인한다. 사실은 편지 600통 넘게, 화가로 10년 남짓.', 'wheat');
       gainStar('wheat', ['카드 여섯 장을 모두 가려내자, 밀 이삭 사이에서 흰빛 별 하나가 떠올랐다.', '빈센트에 관한 이야기에는 극적인 신화가 많이 붙어 있다. ‘한 점만 팔린 그림’, ‘마지막 그림의 까마귀’, ‘광기 속의 천재’. 하지만 편지와 장부, 미술관의 연구를 따라가면 다른 모습이 보인다. 그는 계획하고 공부하고 고쳐 그린 화가였다.', '미술사를 볼 때도 근거를 묻자. 누가, 언제, 무엇을 보고 한 말인가?'], h('div', { class: 'myths' }, MYTHS.map((c, i) => h('div', { class: 'myth' }, h('p', null, h('b', null, `${i + 1}. `), c.t), h('p', { class: 'why' }, (c.a === 'fact' ? '사실 — ' : '신화 — ') + c.why)))));
     });
-    b.append(p_('카드마다 ‘사실’인지 ‘신화’인지 고르세요. 외워서 풀 필요는 없습니다. 밭에 선 자료판에 증거가 있습니다.'), list, done ? null : h('div', { class: 'row' }, go), m);
+    b.append(p_('한 사람은 카드를 읽고, 다른 사람은 자료판에서 찾은 근거를 대 보세요. 의견이 바뀌었다면 어떤 기록 때문인지 말하고 사실과 신화를 가려 보세요.'), list, done ? null : h('div', { class: 'row' }, go), m);
   });
 }
 function openRoots() {
@@ -1510,7 +1693,7 @@ function openSky() {
       if (ok === 7) { setMsg(m, '일곱 별이 한꺼번에 밝아진다…', 'good'); setTimeout(finishGame, RM ? 400 : 1600); }
       else { setMsg(m, `제자리를 찾은 별 ${ok} / 7. 빈자리에 새겨진 말과 별을 찾은 방을 견주어 보자.`, 'bad'); shake(svgWrap); }
     };
-    b.append(p_('하늘에 북두칠성 모양의 빈자리 일곱 개. 자리마다 짧은 말이 새겨져 있다. 별을 고른 뒤 그 별을 찾은 방에서 배운 것과 맞는 자리를 누르세요. 놓은 별을 누르면 다시 빠집니다.'), svgWrap, tray, m);
+    b.append(p_('별을 하나 고르고, 친구에게 그 방의 그림에서 발견한 점을 설명해 보세요. 친구는 그 설명에 어울리는 자리를 눌러 별을 걸어 주세요. 놓은 별을 누르면 다시 빠집니다.'), svgWrap, tray, m);
     draw(); evaluate();
   });
 }
@@ -1530,6 +1713,19 @@ function cardEl(id) {
     file ? h('div', { class: 'cy', style: { fontSize: '.74rem', wordBreak: 'break-all' } }, '위키미디어 공용: ' + file.replace(/^File:/, '')) : null,
     h('a', { href: artPage(id) || commons(cd.q), target: '_blank', rel: 'noopener' }, artPage(id) ? '원본 파일과 소장처 보기 ↗' : '원작 찾아보기 (위키미디어 공용) ↗'));
 }
+function dialogueList() {
+  if (!S.stars.length) return p_('첫 별을 찾으면 여기서 두 작품을 나란히 볼 수 있어요. 한 명씩 그림에서 단서를 짚고 서로의 해석을 들어 보세요.');
+  return h('div', { class: 'dialogue-list' },
+    p_('별을 골라 그림을 다시 보세요. 이전에 짚은 곳과 함께 쓴 문장을 고칠 수 있어요.'),
+    S.stars.slice().reverse().map(room => {
+      const entry = S.dialogues?.[room];
+      const count = entry?.marks.length || 0;
+      return h('button', { type: 'button', onclick: () => openDialogue(room, () => openNotebook('dialogues')) },
+        h('span', { class: 'dialogue-label' }, STARS[room].title, count ? ' · 표시 ' + count + '곳' : ''),
+        h('span', null, DIALOGUES[room].ask),
+        entry?.thought.trim() && h('span', { class: 'muted' }, '“' + entry.thought + '”'));
+    }));
+}
 function openNotebook(tab = 'notes') {
   openSheet('수첩', 'Carnet', b => {
     const tabs = h('div', { class: 'tabs', role: 'tablist' });
@@ -1540,12 +1736,14 @@ function openNotebook(tab = 'notes') {
       if (which === 'notes') {
         if (!S.notes.length) pane.append(h('p', { class: 'muted' }, '아직 적은 것이 없다. 방 안의 물건을 살펴보면 중요한 내용이 자동으로 적힌다.'));
         else pane.append(h('ul', { class: 'notes' }, S.notes.slice().reverse().map(n => h('li', null, h('span', { class: 'where' }, ROOMS[n.room] ? ROOMS[n.room].name : ''), h('span', null, n.text)))));
+      } else if (which === 'dialogues') {
+        pane.append(dialogueList());
       } else {
         pane.append(h('p', { class: 'muted small', style: { marginBottom: '12px' } }, `모은 작품 ${S.cards.length} / ${CARD_ORDER.length}. 그림 이미지는 위키미디어 공용의 퍼블릭 도메인 자료입니다. 파일 이름과 원본 링크를 함께 적었습니다.`));
         pane.append(h('div', { class: 'cards' }, CARD_ORDER.map(cardEl)));
       }
     };
-    [['notes', '관찰 노트'], ['cards', '작품 도감']].forEach(([k, l]) => { const btn = h('button', { role: 'tab', 'data-t': k }, l); btn.addEventListener('click', () => show(k)); tabs.append(btn); });
+    [['notes', '관찰 노트'], ['dialogues', '그림 대화'], ['cards', '작품 도감']].forEach(([k, l]) => { const btn = h('button', { role: 'tab', 'data-t': k }, l); btn.addEventListener('click', () => show(k)); tabs.append(btn); });
     b.append(tabs, pane); show(tab);
   });
 }
@@ -3154,10 +3352,78 @@ function resetButton() {
   const b1 = h('button', { class: 'btn small' }, '처음부터 다시');
   b1.addEventListener('click', () => {
     wrap.innerHTML = '';
-    wrap.append(h('span', { class: 'small muted' }, '진행 기록을 모두 지울까요?'), h('button', { class: 'btn small primary', onclick: () => { const cl = S.classic; clearSave(); S = fresh(); S.classic = cl; topEl = null; $('#overlay').hidden = true; document.body.classList.remove('modal-open'); render(); window.scrollTo(0, 0); } }, '지우기'), h('button', { class: 'btn small', onclick: () => { wrap.innerHTML = ''; wrap.append(b1); } }, '취소'));
+    wrap.append(h('span', { class: 'small muted' }, '그림 대화와 편지를 포함한 진행 기록을 모두 지울까요?'), h('button', { class: 'btn small primary', onclick: () => { const cl = S.classic; clearSave(); S = fresh(); draftName = ''; S.classic = cl; topEl = null; $('#overlay').hidden = true; $('#sheet-body').replaceChildren(); document.body.classList.remove('modal-open'); render(); window.scrollTo(0, 0); } }, '지우기'), h('button', { class: 'btn small', onclick: () => { wrap.innerHTML = ''; wrap.append(b1); } }, '취소'));
   });
   wrap.append(b1); return wrap;
 }
+/* 한 기기를 돌려 쓰는 모둠을 위해 편지 네 통을 따로 보관한다. */
+function openPostbox(index = S.writer || 0) {
+  $('#toasts').replaceChildren();
+  const letters = S.letters || (S.letters = {});
+  const first = S.stars.find(room => S.dialogues?.[room]?.thought.trim()) || S.stars[0];
+  const letter = letters[index] || (letters[index] = { room: first, body: '', reply: '' });
+  S.writer = index;
+  openSheet('별 하나로 쓰는 편지', '노란 집 · 수업 정리', b => {
+    const slots = h('div', { class: 'tabs', role: 'group', 'aria-label': '모둠 편지 고르기' });
+    const status = h('p', { class: 'muted small', role: 'status' }, '편지와 답장은 이 기기에만 저장됩니다. 실명은 쓰지 마세요.');
+    const page = h('div', { class: 'writing' });
+    const label = i => '편지 ' + (i + 1) + (letters[i]?.body.trim() ? ' ✓' : '');
+    for (let i = 0; i < 4; i++) slots.append(h('button', { type: 'button',
+      'aria-pressed': String(i === index), onclick: () => openPostbox(i) }, label(i)));
+    const renderLetter = mode => {
+      const q = DIALOGUES[letter.room], thought = S.dialogues?.[letter.room]?.thought.trim();
+      const action = (text, next) => h('button', { class: 'btn primary', onclick: () => {
+        renderLetter(next); $('#overlay').scrollTop = 0; page.focus({ preventScroll: true });
+      } }, text);
+      page.replaceChildren();
+      if (mode === 'write') {
+        const select = h('select', { 'aria-label': '편지에 담을 별' },
+          S.stars.map(room => h('option', { value: room }, STARS[room].title + ' · ' + STARS[room].concept)));
+        select.value = letter.room;
+        const prompt = h('div');
+        const swap = action('친구와 바꿔 읽기', 'reply');
+        swap.disabled = !letter.body.trim();
+        const field = writingField('세 문장 편지', letter.body, '', 450, 5, value => {
+          letter.body = value; swap.disabled = !value.trim(); slots.children[index].textContent = label(index); saveWriting(status);
+        });
+        const guide = () => {
+          const topic = DIALOGUES[letter.room], line = S.dialogues?.[letter.room]?.thought.trim();
+          field.querySelector('textarea').placeholder = letter.room === 'wheat'
+            ? '직접 본 것, 추측한 것, 확인하고 싶은 자료를 한 문장씩 써 보세요.'
+            : '어떤 장면인지, 어떤 방법을 쓸지, 무엇을 전하고 싶은지 써 보세요.';
+          prompt.replaceChildren(fact([topic.idea, ...(line ? ['우리의 한 문장  “' + line + '”'] : []), topic.apply], '그림에서 내 일상으로'));
+        };
+        select.addEventListener('change', () => { letter.room = select.value; guide(); saveWriting(status); });
+        guide();
+        page.append(select, prompt, field, h('div', { class: 'row' }, swap));
+      } else {
+        const paper = h('div', { class: 'paper' },
+          h('span', { class: 'meta' }, '편지 ' + (index + 1) + ' · ' + STARS[letter.room].title),
+          thought && p_('우리의 한 문장  “' + thought + '”'), p_(letter.body));
+        page.append(paper);
+        const edit = h('button', { class: 'btn', onclick: () => renderLetter('write') }, '편지 고치기');
+        if (mode === 'reply') {
+          const read = action('함께 읽기', 'read');
+          read.disabled = !letter.reply.trim();
+          page.append(writingField('친구의 한 문장 답장', letter.reply, letter.room === 'wheat'
+            ? '친구의 추측을 확인할 다른 근거가 있을까요?'
+            : '어떤 표현에서 어떤 장면이나 느낌이 떠올랐나요?', 180, 3, value => {
+            letter.reply = value; read.disabled = !value.trim(); saveWriting(status);
+          }), h('div', { class: 'row' }, read, edit));
+        } else {
+          paper.append(p_('답장  “' + letter.reply + '”'));
+          page.append(fact([q.idea, letter.room === 'wheat' ? '답장을 읽고 더 확인하고 싶은 점이 생겼나요?' : '내가 전하려던 느낌과 친구가 떠올린 느낌은 어디서 만나고 어디서 갈리나요?'], '다시 생각하기'),
+            h('div', { class: 'row' }, edit, h('button', { class: 'btn', onclick: () => renderLetter('reply') }, '답장 고치기')));
+        }
+      }
+    };
+    page.tabIndex = -1;
+    renderLetter(!letter.body.trim() ? 'write' : letter.reply.trim() ? 'read' : 'reply');
+    b.append(h('div', { class: 'postbox' }, p_('한 명씩 편지 번호를 고르세요. 별 하나를 골라 세 문장을 쓰고 친구에게 기기를 건네세요.'), slots, page, status),
+      h('div', { class: 'row' }, h('button', { class: 'btn', onclick: closeSheet }, '엔딩으로 돌아가기')));
+  });
+}
+
 function renderEnding() {
   const cv = paint((c, w, hh) => hasArt('rhone') ? drawArtAt(c, w, hh, 'rhone', .12) : paintStarHill(c, w, hh), 1500, 500, { cls: '', label: '론강 위 별이 빛나는 밤하늘' });
   const name = S.name || '이름 없는 친구';
@@ -3174,9 +3440,11 @@ function renderEnding() {
     h('div', { class: 'cert' }, h('div', { class: 'head' }, '탈출 기록'),
       h('dl', null, h('dt', null, '이름 · 모둠'), h('dd', null, name), h('dt', null, '걸린 시간'), h('dd', null, fmt(S.endTime || S.elapsed)), h('dt', null, '사용한 힌트'), h('dd', null, `${S.hints}개`), h('dt', null, '모은 별'), h('dd', null, `${S.stars.length} / 7`), h('dt', null, '만난 작품'), h('dd', null, `${S.cards.length} / ${CARD_ORDER.length}`), h('dt', null, '날짜'), h('dd', null, S.endDate || '')),
       h('p', { class: 'small', style: { margin: 0, color: 'var(--paper-mute)' } }, '이 화면을 캡처해 선생님께 제출하세요. 기록은 이 브라우저에만 남고 어디로도 보내지 않습니다.')),
-    h('div', { class: 'fact' }, h('span', { class: 'lbl' }, '수업 정리 · 별 하나 고르기'),
-      p_('오늘 모은 일곱 별 가운데 하나를 고르세요. 그 방에서 배운 방법(색, 붓질, 사물, 근거 확인 …)으로 지금 교실 창밖이나 내 방을 그린다면 무엇을 어떻게 그릴지, 빈센트가 테오에게 쓰듯 세 문장의 편지로 써 보세요.'),
-      p_('모둠 친구의 편지를 읽고, 그 방법이 어떤 분위기를 만들지 한 문장으로 답장해 보세요.')),
+    h('div', { class: 'postbox' }, h('h2', { class: 'dialogue-title' }, '별 하나로 쓰는 편지'),
+      p_('일곱 별 중 하나를 골라 그림에서 발견한 원리를 내 일상에 옮겨 보세요. 세 문장 편지를 쓰고 친구와 한 문장 답장을 주고받을 수 있어요.'),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn primary', onclick: () => openPostbox() }, '편지 쓰기 · 답장하기'),
+        h('button', { class: 'btn', onclick: () => openNotebook('dialogues') }, '그림 대화 다시 보기'))),
     h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => openNotebook('cards') }, '작품 도감 보기'), resetButton())));
 }
 
@@ -3199,6 +3467,7 @@ function titleParts() {
       h('p', { style: { fontFamily: 'var(--f-hand)', fontSize: '1.7rem', color: 'var(--rose)', lineHeight: '1.3' } }, '“별을 찾으러 온 친구에게.”')),
     h('div', { class: 'facts-line' }, h('span', null, h('b', null, '35~40분')), h('span', null, '방 ', h('b', null, '8'), '개'), h('span', null, '별 ', h('b', null, '7'), '개'), h('span', null, '만날 작품 ', h('b', null, '19'), '점'), h('span', null, '방마다 힌트 ', h('b', null, '3'), '단계')));
   const card = h('div', { class: 'start-card' },
+    h('div', null, '“그림에서 무엇을 보고 그렇게 생각했어?” 방마다 먼저 말하는 사람을 바꿔 보세요. 별을 찾으면 ‘그림 대화’에서 각자 발견한 단서를 짚을 수 있어요.'),
     h('label', { for: 'player-name' }, '이름 또는 모둠 이름 (탈출 기록에 남습니다)'), inp, start, cont,
     saved && saved.phase === 'end' && lightOK() ? h('button', { class: 'btn small', type: 'button', onclick: e => enterLight(e.currentTarget) }, '빛의 방 다시 보기') : null,
     h('button', { class: 'btn', onclick: openTeacher }, '교사용 안내 · 정답'),
@@ -3231,15 +3500,20 @@ function openTeacher() {
           h('li', null, '인원: 2~4명 모둠. 모둠당 기기 1대(태블릿·노트북·스마트폰 브라우저)를 권합니다.'),
           h('li', null, '흐름: 아틀리에 → (다락, 손님방, 침실을 자유 순서로) → 카페 테라스 → (병실, 밀밭을 자유 순서로) → 별의 방. 손님방의 열쇠가 광장으로, 카페의 밤이 별관으로 가는 길을 엽니다.'),
           h('li', null, '조작: 3D 화면에서 끌어서 둘러보고 ◆ 표시를 누릅니다. 아래 ‘살펴볼 것’ 버튼으로 같은 내용을 목록으로 볼 수 있습니다. 느린 기기에서는 설정 → ‘간단한 2D 화면으로 보기’를 쓰세요.'))),
+        h('div', null, h('h3', null, '교육 철학과 수업 설계'), h('ul', null,
+          h('li', null, h('b', null, '사회적 구성주의'), ' · 한 학생이 그림에서 근거를 짚으면 다음 학생은 그 단서에 자신의 해석을 보탭니다. “친구 말을 듣고 다시 보인 것이 있나요?”라고 물어보세요. 서로 다르게 읽은 부분도 그대로 남길 수 있습니다.'),
+          h('li', null, h('b', null, '개념 기반 학습'), ' · 두 작품을 견주며 발견한 원리를 새로운 상황에 적용합니다. 가령 두 빈 의자에서 사물로 사람을 표현하는 방법을 발견한 학생은 내 방의 어떤 물건으로 나를 보여 줄지 편지에 씁니다.'))),
         h('div', null, h('h3', null, '학습 목표'), h('ol', null,
           h('li', null, '빈센트 반 고흐의 작품을 시기와 장소의 맥락 속에서 감상하고, 그의 팔레트가 어떻게 바뀌었는지 설명할 수 있다.'),
           h('li', null, '모사와 재해석, 사물로 사람 표현하기, 색과 감정(보색, 평평한 색), 붓질의 방향 같은 조형 요소와 원리를 직접 조작해 보고 작품 해석의 근거로 쓸 수 있다.'),
-          h('li', null, '미술사에 널리 퍼진 이야기를 편지와 기록 같은 근거로 검토하여 사실과 신화를 구별할 수 있다.'))),
+          h('li', null, '미술사에 널리 퍼진 이야기를 편지와 기록 같은 근거로 검토하여 사실과 신화를 구별할 수 있다.'),
+          h('li', null, '친구의 해석과 내 해석을 작품 속 근거로 비교하고, 함께 발견한 원리를 일상에 적용할 수 있다.'))),
         h('div', null, h('h3', null, '교육과정 연계'), p_('2022 개정 교육과정 고등학교 「미술」의 감상 영역과 연계됩니다. 작품을 시대적·사회적 맥락 속에서 이해하고, 조형 요소와 원리를 근거로 해석하며, 자료를 바탕으로 비평하는 활동입니다. 성취기준은 학교 교육과정에 맞추어 골라 주세요.')),
         h('div', null, h('h3', null, '수업 흐름 (50분)'), h('ul', null,
           h('li', null, '도입 5분: 「별이 빛나는 밤」을 화면에 띄우고 “무엇이 움직이는 것 같나요?”만 묻습니다. 설명은 게임 속에서 찾게 합니다. 모둠 이름을 정합니다.'),
-          h('li', null, '게임 35분: 모둠별 진행. 막히면 ‘힌트’(방마다 3단계)를 쓰게 하고, 사용 횟수는 탈출 기록에 남습니다. 20분쯤 지나 카페에 못 간 모둠이 있으면 손님방 힌트를 권해 주세요.'),
-          h('li', null, '정리 10분: 엔딩의 ‘별 하나 고르기’ 질문으로 세 문장 편지 쓰기 → 모둠 안에서 바꿔 읽고 한 문장 답장. 탈출 기록 화면을 캡처해 제출하게 합니다.'))),
+          h('li', null, '게임 35분 동안 방마다 먼저 설명하는 사람과 조작하는 사람을 바꿉니다. 20분쯤 지나 카페에 못 간 모둠에는 손님방 힌트를 권해 주세요.'),
+          h('li', null, '별을 찾은 뒤 한두 방에서 ‘그림 대화’를 열어 보세요. 한 기기에서 돌아가며 작품에 최대 네 곳을 표시하고 ‘우리의 한 문장’을 남깁니다. 수첩에서 다시 열 수 있고, 대화를 건너뛰어도 탈출할 수 있습니다.'),
+          h('li', null, '정리 10분에는 엔딩의 ‘편지 쓰기 · 답장하기’를 엽니다. 각자 다른 번호를 골라 세 문장 편지를 쓰고 한 문장으로 답장합니다. 시간이 짧으면 모둠에서 한 통을 함께 쓰거나 종이에 동시에 써도 좋습니다.'))),
         h('details', null, h('summary', null, '방별 퍼즐과 정답 펼치기 (학생 열람 주의)'),
           h('div', { class: 'scroll', style: { marginTop: '10px' } }, h('table', null, h('thead', null, h('tr', null, ['방', '퍼즐', '핵심 개념', '정답'].map(x => h('th', null, x)))), h('tbody', null, rows.map(r => h('tr', null, r.map(x => h('td', null, x))))))),
           h('p', { class: 'small muted', style: { marginTop: '10px' } }, '숨은 연결: 아틀리에의 그림 순서 → 계단 문(JAUNE) → 다락·손님방·침실. 손님방 의자 완성 → 현관 열쇠 → 카페 테라스. 카페 완성 → 별관(병실·밀밭·별의 방). 별의 방은 별 일곱 개가 모두 있어야 풀립니다.')),
@@ -3256,8 +3530,8 @@ function openTeacher() {
           h('li', null, '수업 중이나 뒤에 마음이 힘들어 보이는 학생이 있으면 담임·상담 교사와 연결해 주세요. 자살예방 상담전화 109(24시간), 청소년 상담전화 1388도 안내할 수 있습니다.'))),
         h('div', null, h('h3', null, '평가와 성찰'), h('ul', null,
           h('li', null, '탈출 기록(모둠 이름, 걸린 시간, 힌트 수, 모은 별, 만난 작품)을 캡처해 제출합니다. 속도보다 엔딩의 성찰 글을 중심으로 평가하기를 권합니다.'),
-          h('li', null, '성찰 질문: 일곱 개념 가운데 하나를 골라, 그 방법으로 교실 창밖이나 내 방을 그린다면 어떻게 그릴지 세 문장 편지로 쓰기.'),
-          h('li', null, '개인 정보는 모으지 않습니다. 입력한 이름과 진행 상황은 이 브라우저의 저장소(localStorage)에만 남고, 어떤 서버로도 보내지 않습니다.'))),
+          h('li', null, '그림에서 구체적인 근거를 찾았는지, 친구의 관점으로 무엇을 다시 보았는지, 새 장면에 원리를 어떻게 적용했는지 살펴보세요. 답장을 읽은 뒤 편지를 고쳐 써도 좋습니다.'),
+          h('li', null, '이름, 진행 상황, 그림의 표시와 글, 편지와 답장은 이 기기의 브라우저에만 남습니다. 실명 대신 모둠 이름을 쓰고, 기기를 넘기기 전 ‘처음부터 다시’에서 ‘지우기’를 누르세요.'))),
         h('div', null, h('h3', null, '접근성'), h('ul', null,
           h('li', null, '색을 고르는 모든 곳에 우리말 색 이름을 함께 적었습니다. 색각 이상이 있는 학생도 이름으로 풀 수 있습니다.'),
           h('li', null, '키보드로 모두 조작할 수 있습니다(Tab·Enter, 3D 화면은 화살표로 둘러보기). 3D가 어렵거나 느리면 2D 화면에서 같은 퍼즐을 풉니다.'))),
