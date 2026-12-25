@@ -65,8 +65,8 @@ function pendingTimes_() {
   return times;
 }
 
-// 승인 시 관리자가 등록한 발송 대기 건만 확인한다. 과거 승인 기록에는 대기 표시가 없다.
-function notifyApprovals_(store) {
+// 관리자가 결정할 때 예약한 안내만 처리한다. 이전의 거절·회수는 소급 발송하지 않는다.
+function notifyDecisions_(store) {
   const rows = firestore_(':runQuery', { structuredQuery: {
     from: [{ collectionId: 'teacherAccess' }],
     select: { fields: [{ fieldPath: 'reviewedAt' }] },
@@ -74,7 +74,7 @@ function notifyApprovals_(store) {
   } });
   let completed = 0, failed = 0;
   for (const row of rows) {
-    if (row.error) throw new Error('승인 알림 목록을 확인하지 못했습니다.');
+    if (row.error) throw new Error('교사 안내 메일 목록을 확인하지 못했습니다.');
     if (!row.document) continue;
     try {
       if (notifyTeacher_(row.document, store)) completed++;
@@ -83,24 +83,61 @@ function notifyApprovals_(store) {
       failed++;
     }
   }
-  console.log('승인 메일 처리 ' + completed + '건, 재시도 대상 ' + failed + '건');
-  if (failed) throw new Error('승인 메일 ' + failed + '건을 다음 확인 때 다시 처리합니다.');
+  console.log('교사 안내 메일 처리 ' + completed + '건, 재시도 대상 ' + failed + '건');
+  if (failed) throw new Error('교사 안내 메일 ' + failed + '건을 다음 확인 때 다시 처리합니다.');
+}
+
+function decisionMessage_(status) {
+  if (status === 'approved') return {
+    subject: '[노란 집] 교사 가입 신청이 승인되었습니다',
+    lines: [
+      '노란 집 교사 가입 신청이 승인되었습니다.',
+      '아래 링크에서 신청하신 이메일로 로그인해 주세요.',
+      TEACHER_PAGE,
+      '',
+      '처음 수업을 여실 때는 학급을 만든 뒤 ‘새 수업’을 선택하세요.',
+      '학생들에게 수업 코드를 알려 주시면 모둠별 그림 대화와 편지를 모아 보실 수 있습니다.'
+    ]
+  };
+  if (status === 'rejected') return {
+    subject: '[노란 집] 교사 가입 신청이 거절되었습니다',
+    lines: [
+      '노란 집 교사 가입을 신청해 주셔서 감사합니다.',
+      '이번 신청은 거절되어 현재 교사 계정으로 학급을 만들거나 수업을 운영할 수 없습니다.',
+      '',
+      '신청 결과에 대해 문의하실 사항이 있으면 이 메일에 답장해 주세요.'
+    ]
+  };
+  if (status === 'revoked') return {
+    subject: '[노란 집] 교사 권한이 회수되었습니다',
+    lines: [
+      '노란 집 교사 권한이 회수되어 학급 관리와 제출 기록 열람이 중지되었습니다.',
+      '열어 두신 수업 코드로는 학생들이 새 기록을 제출할 수 없습니다. 기존 제출 기록은 보관됩니다.',
+      '',
+      '권한 회수에 대해 문의하실 사항이 있으면 이 메일에 답장해 주세요.'
+    ]
+  };
+  return null;
 }
 
 function notifyTeacher_(queued, store) {
   const uid = queued.name.split('/').pop();
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) throw new Error('알 수 없는 신청입니다.');
   const path = '/teacherAccess/' + uid;
-  // 목록을 가져온 뒤 회수하거나 다시 승인했을 수 있으므로 발송 직전에 재확인한다.
+  // 발송 전 결정이 바뀌면 이전 안내는 건너뛰고 다음 실행에서 새 결정을 처리한다.
   const current = firestore_(path + '?mask.fieldPaths=email&mask.fieldPaths=status&mask.fieldPaths=approvalMail&mask.fieldPaths=reviewedAt');
   const fields = current.fields;
   const reviewed = fields.reviewedAt?.timestampValue;
-  if (!reviewed || reviewed !== queued.fields.reviewedAt.timestampValue || !current.updateTime ||
-      queued.updateTime !== current.updateTime || fields.status?.stringValue !== 'approved' ||
+  const status = fields.status?.stringValue;
+  const message = decisionMessage_(status);
+  if (!message || !reviewed || reviewed !== queued.fields.reviewedAt.timestampValue || !current.updateTime ||
+      queued.updateTime !== current.updateTime ||
       fields.approvalMail?.stringValue !== 'queued') return false;
 
   const receipt = 'approvalMail:' + uid;
-  if (store.getProperty(receipt) !== reviewed) {
+  // 이전 버전이 저장한 승인 메일의 발송 이력도 인정한다.
+  const decision = status === 'approved' ? reviewed : status + ':' + reviewed;
+  if (store.getProperty(receipt) !== decision) {
     const email = fields.email?.stringValue;
     if (!email || !/^[^@\s,;<>:"\\()\[\]\x00-\x1f\x7f]+@[^@\s,;<>:"\\()\[\]\x00-\x1f\x7f]+$/.test(email)) {
       throw new Error('개별 수신 주소를 확인하세요.');
@@ -109,22 +146,11 @@ function notifyTeacher_(queued, store) {
     MailApp.sendEmail({
       to: email,
       name: '노란 집',
-      subject: '[노란 집] 교사 가입 신청이 승인되었습니다',
-      body: [
-        '선생님, 안녕하세요.',
-        '',
-        '노란 집 교사 가입 신청이 승인되었습니다.',
-        '아래 링크에서 신청하신 이메일로 로그인해 주세요.',
-        TEACHER_PAGE,
-        '',
-        '처음 수업을 여실 때는 학급을 만든 뒤 ‘새 수업’을 선택하세요.',
-        '학생들에게 수업 코드를 알려 주시면 모둠별 그림 대화와 편지를 모아 보실 수 있습니다.',
-        '',
-        '노란 집 드림'
-      ].join('\n')
+      subject: message.subject,
+      body: ['선생님, 안녕하세요.', '', ...message.lines, '', '노란 집 드림'].join('\n')
     });
     // 전송 후 Firestore만 실패한 경우, 다음 실행은 상태 기록만 재시도한다.
-    store.setProperty(receipt, reviewed);
+    store.setProperty(receipt, decision);
   }
   firestore_(':commit', { writes: [{
     update: { name: current.name, fields: { approvalMail: { stringValue: 'sent' } } },
@@ -155,7 +181,7 @@ function runCheck_(install) {
     }
     let adminError;
     try { notifyAdmin_(email, store); } catch (error) { adminError = error; }
-    notifyApprovals_(store);
+    notifyDecisions_(store);
     if (adminError) throw adminError;
   } finally {
     lock.releaseLock();

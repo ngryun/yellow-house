@@ -39,16 +39,26 @@ const classPath = user => 'teachers/' + user.localId + '/classes/' + classId;
 const access = user => 'teacherAccess/' + user.localId;
 const application = user => ({ email: user.email, name: '미술 교사', school: '테스트 학교', status: 'pending' });
 const review = (actor, user, status, expected) => write(access(user), actor, {
-  status, approvalMail: status === 'approved' ? 'queued' : 'cancelled'
+  status, approvalMail: 'queued'
 }, 'reviewedAt', expected);
 const config = 'system/admin';
 // 'owner'는 로컬 Firestore 에뮬레이터에서만 사용하는 관리자 토큰이다.
 const server = { idToken: 'owner' };
-async function checkMail(user, state) {
+async function checkMail(user, decision, state = 'queued') {
   const record = await read(access(user), user, 200);
+  assert.equal(record.fields.status.stringValue, decision);
   assert.equal(record.fields.approvalMail.stringValue, state);
   assert.equal(record.fields.email.stringValue, user.email);
   return record;
+}
+// 실제 발송 없이 서버가 해당 결정에 대해서만 완료를 기록하는 과정을 재현한다.
+function markSent(record, status = 200) {
+  const writes = [{
+    update: { name: record.name, fields: { approvalMail: { stringValue: 'sent' } } },
+    updateMask: { fieldPaths: ['approvalMail'] },
+    currentDocument: { updateTime: record.updateTime }
+  }];
+  return request(db + ':commit', { user: server, body: { writes }, status });
 }
 async function teacher(initializeAdmin = false) {
   const credentials = { email: randomBytes(8).toString('hex') + '@example.org', password: randomBytes(10).toString('hex'), returnSecureToken: true };
@@ -82,7 +92,8 @@ await write(access(admin), admin, application(admin), 'requestedAt', 403);
 await write(group, owner, { name: '학급' }, 'createdAt', 403);
 await write(access(student), student, application(owner), 'requestedAt', 403);
 await write(access(stranger), owner, application(owner), 'requestedAt', 403);
-for (const override of [{ status: 'approved' }, { status: 'admin' }, { email: admin.email }, { role: 'admin' },
+for (const override of [{ status: 'approved' }, { status: 'admin' }, { status: 'rejected' }, { status: 'revoked' },
+  { email: admin.email }, { role: 'admin' },
   { approvalMail: 'queued' }, { approvalMail: 'sent' },
   { name: '가'.repeat(41) }, { school: '가'.repeat(81) }]) {
   await write(access(owner), owner, { ...application(owner), ...override }, 'requestedAt', 403);
@@ -108,34 +119,40 @@ await write(access(owner), admin, { status: 'approved' }, 'reviewedAt', 403);
 await write(access(owner), admin, { ...approve, email: stranger.email }, 'reviewedAt', 403);
 await write(access(owner), admin, { ...approve, approvalMail: 'sent' }, 'reviewedAt', 403);
 await write(access(owner), admin, { ...approve, approvalMail: 'cancelled' }, 'reviewedAt', 403);
-await write(access(owner), admin, { status: 'revoked', approvalMail: 'queued' }, 'reviewedAt', 403);
+await review(admin, owner, 'revoked', 403);
 await review(admin, owner, 'approved');
 await review(admin, owner, 'approved', 403);
-const queued = await checkMail(owner, 'queued');
+const queued = await checkMail(owner, 'approved');
 for (const actor of [admin, owner, stranger, student, undefined]) {
   await write(access(owner), actor, { approvalMail: 'sent' }, 'reviewedAt', 403);
 }
-// 실제 발송 없이 서버의 조건부 발송 완료 처리만 재현한다.
-const markSent = { writes: [{
-  update: { name: queued.name, fields: { approvalMail: { stringValue: 'sent' } } },
-  updateMask: { fieldPaths: ['approvalMail'] },
-  currentDocument: { updateTime: queued.updateTime }
-}] };
-await request(db + ':commit', { user: server, body: markSent });
-const sent = await checkMail(owner, 'sent');
-assert.equal(sent.fields.status.stringValue, 'approved');
+await markSent(queued);
+const sent = await checkMail(owner, 'approved', 'sent');
 assert.equal(sent.fields.reviewedAt.timestampValue, queued.fields.reviewedAt.timestampValue);
-await request(db + ':commit', { user: server, body: markSent, status: 400 });
+await markSent(queued, 400);
 for (const actor of [admin, owner, stranger, student, undefined]) {
   await write(access(owner), actor, { approvalMail: 'queued' }, null, 403);
   await review(actor, owner, 'approved', 403);
 }
 await write(access(owner), admin, { status: 'revoked' }, 'reviewedAt', 403);
+await review(admin, owner, 'rejected', 403);
+await write(access(owner), admin, { status: 'revoked', approvalMail: 'cancelled' }, 'reviewedAt', 403);
+await write(access(owner), admin, { status: 'revoked', approvalMail: 'queued', email: stranger.email }, 'reviewedAt', 403);
+
+// 신청 거절은 대기 중에만 가능하다. 재승인하면 이전 메일의 완료 처리가 차단된다.
 await write(access(stranger), stranger, application(stranger), 'requestedAt');
-await review(admin, stranger, 'revoked');
-await checkMail(stranger, 'cancelled');
+await review(stranger, stranger, 'rejected', 403);
+await write(access(stranger), admin, { status: 'rejected', approvalMail: 'queued', email: owner.email }, 'reviewedAt', 403);
+await write(access(stranger), admin, { status: 'rejected', approvalMail: 'sent' }, 'reviewedAt', 403);
+await review(admin, stranger, 'rejected');
+const rejected = await checkMail(stranger, 'rejected');
+await review(admin, stranger, 'rejected', 403);
+await review(admin, stranger, 'revoked', 403);
+await review(stranger, stranger, 'approved', 403);
+await write(classPath(stranger), stranger, { name: '학급' }, 'createdAt', 403);
 await review(admin, stranger, 'approved');
-await checkMail(stranger, 'queued');
+await markSent(rejected, 400);
+const reapproved = await checkMail(stranger, 'approved');
 for (const actor of [student, stranger, undefined]) await read(access(owner), actor, 403);
 for (const actor of [student, owner, stranger, undefined]) await read('teacherAccess', actor, 403);
 for (const actor of [owner, stranger, admin]) await remove(access(owner), actor, 403);
@@ -166,11 +183,24 @@ for (const path of [group, lesson, reports, report]) {
 }
 for (const actor of [student, stranger, admin]) await remove(report, actor, 403);
 await review(admin, stranger, 'revoked');
-await checkMail(stranger, 'cancelled');
+await markSent(reapproved, 400);
+const revoked = await checkMail(stranger, 'revoked');
+await markSent(revoked);
+await checkMail(stranger, 'revoked', 'sent');
+await review(admin, stranger, 'revoked', 403);
+await review(admin, stranger, 'rejected', 403);
+
+// 종전 버전의 회수·거절 건은 새 결정을 내릴 때까지 메일을 예약하지 않는다.
+await write(access(stranger), server, { approvalMail: 'cancelled' });
+await checkMail(stranger, 'revoked', 'cancelled');
+await write(classPath(stranger), stranger, { name: '학급' }, 'createdAt', 403);
+await review(admin, stranger, 'revoked', 403);
+await review(admin, stranger, 'approved');
+await checkMail(stranger, 'approved');
 
 // 기존 로그인 토큰과 열려 있는 수업 코드도 회수 직후부터 차단한다.
 await review(admin, owner, 'revoked');
-await checkMail(owner, 'cancelled');
+const withdrawn = await checkMail(owner, 'revoked');
 await review(owner, owner, 'approved', 403);
 await review(admin, owner, 'pending', 403);
 await write(access(owner), owner, application(owner), 'requestedAt', 403);
@@ -181,7 +211,8 @@ await remove(report, owner, 403);
 await write(report, student, { ...entry, revision: 3 }, 'submittedAt', 403);
 await write(reports + '/' + randomBytes(16).toString('hex'), student, entry, 'submittedAt', 403);
 await review(admin, owner, 'approved');
-await checkMail(owner, 'queued');
+await markSent(withdrawn, 400);
+await checkMail(owner, 'approved');
 await read(report, owner, 200);
 await write(report, student, { ...entry, revision: 3 }, 'submittedAt');
 await write(lesson, owner, { open: false });
@@ -189,4 +220,4 @@ await write(report, student, { ...entry, revision: 4 }, 'submittedAt', 403);
 await write(reports + '/' + randomBytes(16).toString('hex'), student, entry, 'submittedAt', 403);
 await read(report, owner, 200);
 await remove(report, owner, 200);
-console.log('PASS · administrator binding, teacher approval, mail queue and cancellation, server delivery, revocation and restoration, class privacy, student submissions, report isolation, revision, size, closure, deletion');
+console.log('PASS · admin binding, rejection, approval, revocation, legacy restoration, mail queue and stale writes, class privacy, submissions, revision, size, closure, deletion');

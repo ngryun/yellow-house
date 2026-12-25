@@ -38,6 +38,14 @@ service cloud.firestore {
     }
 
     match /teacherAccess/{uid} {
+      function validDecision() {
+        let previous = resource.data.status;
+        let next = request.resource.data.status;
+        return (previous == 'pending' && next in ['approved', 'rejected'])
+          || (previous == 'approved' && next == 'revoked')
+          || (previous in ['rejected', 'revoked'] && next == 'approved');
+      }
+
       allow get: if (verified() && request.auth.uid == uid) || admin();
       allow list: if admin();
       allow create: if verified() && request.auth.uid == uid
@@ -48,14 +56,13 @@ service cloud.firestore {
         && request.resource.data.school is string && request.resource.data.school.size() <= 80
         && request.resource.data.status == 'pending'
         && request.resource.data.requestedAt == request.time;
-      // 승인과 발송 예약, 회수와 예약 취소는 각각 한 번에 처리한다.
+      // 승인, 거절, 회수와 동시에 해당 결정의 안내 메일을 예약한다.
       // 발송 완료는 서버에서만 기록하며 수신 주소는 신청 당시의 인증 이메일로 고정한다.
       allow update: if admin() && request.auth.uid != uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedAt', 'approvalMail'])
         && request.resource.data.reviewedAt == request.time
-        && request.resource.data.status != resource.data.status
-        && ((request.resource.data.status == 'approved' && request.resource.data.approvalMail == 'queued')
-          || (request.resource.data.status == 'revoked' && request.resource.data.approvalMail == 'cancelled'));
+        && request.resource.data.approvalMail == 'queued'
+        && validDecision();
     }
 
     function label(value) {

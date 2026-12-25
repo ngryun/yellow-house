@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(new URL('../apps-script/Code.gs', import.meta.url), 'utf8');
 const owner = 'owner@example.org';
+const teacherPage = 'https://ngryun.github.io/yellow-house/#teacher';
 const root = 'projects/yellow-house-ngryun/databases/(default)/documents';
 const api = 'https://firestore.googleapis.com/v1/' + root;
 const token = 'mock-oauth-token';
@@ -103,7 +104,18 @@ function sendEmail(message, subject, body) {
   assert.ok(locked);
   if (!approvals.size) assert.equal(mail.to.toLowerCase(), owner);
   assert.ok(!mail.cc && !mail.bcc);
-  assert.ok(mail.body.includes('https://ngryun.github.io/yellow-house/#teacher'));
+  if (mail.to.toLowerCase() === owner) {
+    assert.ok(mail.body.includes(teacherPage));
+  } else {
+    const doc = [...approvals.values()].find(entry => entry.fields.email.stringValue === mail.to);
+    assert.ok(doc, '개별 안내 수신자는 신청 시 인증한 이메일과 일치해야 합니다.');
+    const status = doc.fields.status.stringValue;
+    const expected = { approved: /승인/, rejected: /거절/, revoked: /회수/ };
+    assert.match(mail.subject, expected[status]);
+    assert.match(mail.body, expected[status]);
+    assert.equal(mail.body.includes(teacherPage), status === 'approved');
+    assert.doesNotMatch(mail.subject + mail.body, /@example.org/);
+  }
   assert.doesNotMatch(JSON.stringify(mail), /private-id|mock-oauth-token|teacherAccess/);
   sent.push(mail);
 }
@@ -168,29 +180,33 @@ check(); check();
 assert.equal(sent.length, 4);
 assert.match(sent[3].subject, /1건/);
 
-// 승인 안내는 인증한 신청자에게만 개별 전달한다. 이전 승인 문서에는 발송 표식이 없다.
-function approve(id, second, email = id + '@example.org') {
+// 처리 결과는 신청자가 인증한 주소로만 따로 안내한다.
+function decision(id, second, status, email = id + '@example.org') {
   const updateTime = '2026-01-02T10:00:' + String(second).padStart(2, '0') + '.123456Z';
   const doc = {
     name: root + '/teacherAccess/private-id-' + id, updateTime,
     fields: {
-      email: { stringValue: email }, status: { stringValue: 'approved' },
+      email: { stringValue: email }, status: { stringValue: status },
       approvalMail: { stringValue: 'queued' }, reviewedAt: { timestampValue: updateTime }
     }
   };
   approvals.set(doc.name, doc);
   return doc;
 }
+const approve = (id, second, email) => decision(id, second, 'approved', email);
 const deliveries = id => sent.filter(mail => mail.to === id + '@example.org').length;
 const mailState = doc => doc.fields.approvalMail.stringValue;
 pending.length = 0;
 const legacy = approve('legacy', 1);
 delete legacy.fields.approvalMail;
+const cancelled = decision('legacy-revoked', 1, 'revoked');
+cancelled.fields.approvalMail.stringValue = 'cancelled';
 const first = approve('kim', 2), second = approve('lee', 2);
 check(); check(); install();
 assert.equal(sent.length, 6);
 assert.equal(deliveries('kim'), 1);
 assert.equal(deliveries('lee'), 1);
+assert.equal(deliveries('legacy-revoked'), 0);
 assert.equal(mailState(first), 'sent');
 assert.equal(mailState(second), 'sent');
 for (const mail of sent.slice(4)) {
@@ -211,8 +227,45 @@ approve('kim', 5);
 check(); check();
 assert.equal(deliveries('kim'), 2);
 
+// 거절과 회수는 각기 다른 메일로 알린다. 대기 중이거나 알 수 없는 상태는 보내지 않는다.
+const rejected = decision('reject', 15, 'rejected');
+const revoked = decision('revoke', 15, 'revoked');
+const skipped = [decision('pending', 15, 'pending'), decision('unknown', 15, 'unknown')];
+const decisionStart = attempts.length;
+check(); check(); install();
+assert.deepEqual(attempts.slice(decisionStart).sort(), ['reject@example.org', 'revoke@example.org']);
+assert.equal(mailState(rejected), 'sent');
+assert.equal(mailState(revoked), 'sent');
+for (const doc of skipped) {
+  assert.equal(mailState(doc), 'queued');
+  approvals.delete(doc.name);
+}
+
+// 다음 실행 전에 결정이 바뀌면 최종 결과만 전달한다.
+decision('resumed', 16, 'rejected');
+approve('resumed', 17);
+approve('stopped', 16);
+decision('stopped', 17, 'revoked');
+check(); check();
+assert.equal(deliveries('resumed'), 1);
+assert.equal(deliveries('stopped'), 1);
+
+// 목록 조회와 개별 재확인 사이에 같은 문서가 바뀌면 이전 처리를 건너뛴다.
+for (const [id, oldStatus, newStatus] of [
+  ['late-revoke', 'approved', 'revoked'],
+  ['late-approve', 'rejected', 'approved'],
+  ['late-restore', 'revoked', 'approved']
+]) {
+  decision(id, 18, oldStatus);
+  beforeRead = doc => Object.assign(doc, decision(id, 19, newStatus));
+  check(); beforeRead = undefined;
+  assert.equal(deliveries(id), 0);
+  check(); check();
+  assert.equal(deliveries(id), 1);
+}
+
 // 한 명의 발송 실패가 다른 교사의 메일과 재시도 상태에 영향을 주지 않는다.
-const retry = approve('retry', 6), ok = approve('ok', 7);
+const retry = decision('retry', 6, 'rejected'), ok = decision('ok', 7, 'revoked');
 apply(6);
 failRecipient = 'retry@example.org';
 assert.throws(check); failRecipient = undefined;
@@ -224,7 +277,7 @@ assert.equal(deliveries('ok'), 1);
 assert.equal(deliveries('retry'), 1);
 
 // 발송 직후 Firestore 기록이 실패하면 다음 실행에서는 저장만 재시도한다.
-const delayed = approve('delayed', 8);
+const delayed = decision('delayed', 8, 'revoked');
 failCommit = true; assert.throws(check); failCommit = false;
 assert.equal(deliveries('delayed'), 1);
 assert.equal(mailState(delayed), 'queued');
@@ -241,6 +294,15 @@ assert.equal(deliveries('changed'), 1);
 check(); check();
 assert.equal(deliveries('changed'), 2);
 
+// 발송 시각을 저장한 직후 같은 시각의 다른 결정으로 바뀌어도 새 결과를 누락하지 않는다.
+const sameTime = approve('same-time', 20);
+failCommit = true; assert.throws(check); failCommit = false;
+const replacement = decision('same-time', 21, 'revoked');
+replacement.fields.reviewedAt = sameTime.fields.reviewedAt;
+check(); check();
+assert.equal(deliveries('same-time'), 2);
+assert.equal(mailState(replacement), 'sent');
+
 const limited = approve('limited', 9);
 quota = 0; assert.throws(check); quota = 100;
 assert.equal(mailState(limited), 'queued');
@@ -249,10 +311,10 @@ check(); check();
 assert.equal(deliveries('limited'), 1);
 const count = attempts.length;
 approve('invalid', 10, 'bad-address');
-approve('multiple', 11, 'a@example.org,b@example.org');
-approve('header', 12, 'a@example.org\r\nBcc: b@example.org');
+decision('multiple', 11, 'rejected', 'a@example.org,b@example.org');
+decision('header', 12, 'revoked', 'a@example.org\r\nBcc: b@example.org');
 assert.throws(check);
 assert.equal(attempts.length, count);
 run('stopNotifications');
 assert.deepEqual(triggers, [unrelated]);
-console.log('PASS · admin digest, teacher approvals, privacy, revocation, reapproval, lock, quota, mail and commit retries, stop');
+console.log('PASS · admin digest, approval, rejection, revocation, supersession, reapproval, privacy, lock, quota, retries, stop');
