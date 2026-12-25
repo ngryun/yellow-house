@@ -362,6 +362,11 @@ a{color:var(--rose)}
 .sheet.classroom:has(.teacher-login){max-width:550px}
 .teacher-login{display:grid;gap:14px;width:min(100%,500px);margin:0 auto;grid-template-columns:minmax(0,1fr)}
 .teacher-login h2{font:1.45rem var(--f-display);margin:0}
+.mail-help{background:var(--ground);font-size:.94rem}
+.mail-help summary{color:var(--rose-hi)}
+.mail-help>div{display:grid;gap:10px;padding:0 16px 16px}
+.mail-help bdi{display:block;overflow-wrap:anywhere;user-select:all;color:var(--text)}
+.mail-help .btn{padding:0 12px;flex:1 1 auto}
 .collection .msg:empty,.collection>div:empty{display:none}
 .class-menus{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .class-menus>div,.class-editor{display:flex;gap:8px;align-items:end;min-width:0}
@@ -3749,6 +3754,28 @@ function openSubmission() {
 }
 
 
+// Gmail 링크에는 공개 발신 주소와 한국어 제목만 포함한다. 수신자의 계정 정보는 넣지 않는다.
+function teacherMailHelp() {
+  const project = firebaseConfig.projectId;
+  const sender = 'noreply@' + project + '.firebaseapp.com';
+  const subjects = '{subject:"' + project + '의 이메일을 인증하세요" subject:"' + project + '의 비밀번호 재설정"}';
+  const gmail = 'https://mail.google.com/mail/#';
+  const search = gmail + 'search/' + encodeURIComponent('in:anywhere from:' + sender + ' ' + subjects);
+  const filter = gmail + 'create-filter/' + new URLSearchParams({ from: sender, has: subjects });
+  const external = { target: '_blank', rel: 'noopener noreferrer' };
+  return h('details', { class: 'record-preview mail-help' },
+    h('summary', null, '인증·재설정 메일 찾기와 수신 설정'),
+    h('div', null,
+      h('p', { class: 'muted' }, '보낸 사람 · 노란 집', h('bdi', { dir: 'ltr' }, sender)),
+      h('div', { class: 'row' },
+        h('a', { ...external, class: 'btn', href: search }, 'Gmail에서 찾기'),
+        h('a', { ...external, class: 'btn', href: filter }, 'Gmail 필터 설정 (PC)')),
+      p_('Gmail 계정을 확인하세요. 스팸함에서도 찾을 수 있습니다. 직접 요청한 메일만 ‘스팸 해제’하세요.'),
+      h('p', null, '필터에서 발신 주소와 제목을 확인한 뒤 ‘필터 만들기’ → ‘절대 스팸으로 신고하지 않음’ → ‘필터 만들기’를 누르세요. ',
+        h('a', { ...external, href: 'https://support.google.com/mail/answer/16457426?hl=ko-KR' }, 'Gmail 도움말')),
+      p_('학교 메일은 위 주소만 수신 허용하거나 담당자에게 요청하세요.')));
+}
+
 function openClassroom() {
   openSheet('모둠 기록', '노란 집 · 교사용', b => {
     const root = h('div', { class: 'collection' });
@@ -3763,6 +3790,20 @@ function openClassroom() {
       if (!root.isConnected) return;
       const { A, auth } = cloud;
       const status = msgEl();
+      const mailHelp = teacherMailHelp();
+      let lastMail;
+      async function sendMail(key, send, message) {
+        mailHelp.open = true;
+        const remaining = lastMail?.key === key ? lastMail.retryAt - Date.now() : 0;
+        if (remaining > 0) {
+          const seconds = Math.ceil(remaining / 1000);
+          setMsg(status, '방금 요청한 메일을 먼저 확인하세요. ' + seconds + '초 후에 다시 보낼 수 있습니다.');
+          return;
+        }
+        await send();
+        lastMail = { key, retryAt: Date.now() + 30000 };
+        setMsg(status, message, 'good');
+      }
       async function run(task) {
         const buttons = root.querySelectorAll('button:not(:disabled)');
         buttons.forEach(button => button.disabled = true);
@@ -3783,10 +3824,9 @@ function openClassroom() {
           return;
         }
         setMsg(status, '');
-        const resend = () => run(async () => {
-          await A.sendEmailVerification(user);
-          setMsg(status, '인증 메일을 보냈습니다. 보이지 않으면 스팸함도 확인하세요.', 'good');
-        });
+        mailHelp.open = true;
+        const resend = () => run(() => sendMail('verify:' + user.uid, () => A.sendEmailVerification(user),
+          '인증 메일을 보냈습니다. ‘노란 집’에서 온 메일을 확인하세요.'));
         root.replaceChildren(h('div', { class: 'teacher-login' },
           h('h2', null, '이메일 인증'), p_(user.email),
           p_('메일의 인증 링크를 누른 뒤 이 화면으로 돌아오세요.'),
@@ -3797,7 +3837,7 @@ function openClassroom() {
               await user.getIdToken(true); signedIn(user);
             }) }, '인증 확인'),
             h('button', { class: 'btn', onclick: resend }, '인증 메일 다시 보내기'), logout),
-          status, offline));
+          status, mailHelp, offline));
         return resend;
       }
       if (auth.currentUser) { signedIn(auth.currentUser); return; }
@@ -3810,15 +3850,15 @@ function openClassroom() {
         password.autocomplete = signup ? 'new-password' : 'current-password';
         password.placeholder = signup ? '8자 이상 입력' : '비밀번호';
         change.textContent = signup ? '로그인으로 돌아가기' : '교사 계정 만들기';
+        mailHelp.open = signup;
         reset.hidden = signup; setMsg(status, '');
       } }, '교사 계정 만들기');
       let signup = false;
       const reset = h('button', { class: 'btn small', type: 'button', onclick: () => {
         if (!email.reportValidity()) return;
-        run(async () => {
-          await A.sendPasswordResetEmail(auth, email.value.trim());
-          setMsg(status, '가입한 이메일의 비밀번호 재설정 안내를 확인하세요.', 'good');
-        });
+        const address = email.value.trim();
+        run(() => sendMail('reset:' + address.toLowerCase(), () => A.sendPasswordResetEmail(auth, address),
+          '가입한 주소라면 ‘노란 집’에서 비밀번호 재설정 메일을 보내 드립니다.'));
       } }, '비밀번호 재설정');
       const form = h('form', { class: 'teacher-login', onsubmit: event => {
         event.preventDefault();
@@ -3834,7 +3874,7 @@ function openClassroom() {
       } }, h('h2', null, '교사 로그인'),
         p_('처음이라면 계정을 만들고 이메일을 인증한 뒤 교사 승인을 신청하세요. 최고 관리자가 승인하면 학급별로 기록을 모아 볼 수 있습니다.'),
         h('label', null, '이메일', email), h('label', null, '비밀번호', password),
-        h('div', { class: 'row' }, login, change, reset), status);
+        h('div', { class: 'row' }, login, change, reset), status, mailHelp);
       root.replaceChildren(form, h('div', { class: 'row' }, offline));
     }).catch(error => {
       setMsg(loading, cloudError(error), 'bad');
