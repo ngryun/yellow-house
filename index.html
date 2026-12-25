@@ -371,6 +371,9 @@ a{color:var(--rose)}
 .class-editor{flex-wrap:wrap}
 .class-state,.class-editor{padding:14px;border:1px solid var(--line-2);background:var(--panel-2);border-radius:12px}
 .class-state .class-code{display:block}
+.applicant{min-width:0;flex:1 1 280px;line-height:1.7}
+.applicant strong{color:var(--rose-hi);unicode-bidi:isolate;direction:ltr}
+.collection h2{margin:0;font:1.45rem var(--f-display)}
 @media(max-width:780px){.class-menus{grid-template-columns:minmax(0,1fr)}.class-menus .btn{padding:0 12px}}
 .class-code{font:500 clamp(1.42rem,4vw,2rem)/1.4 var(--f-mono);color:var(--rose-hi);letter-spacing:.035em}
 .class-code:empty{display:none}
@@ -3770,7 +3773,7 @@ function openClassroom() {
       function signedIn(user) {
         if (!root.isConnected) return;
         if (user.emailVerified) {
-          stop = teacherDashboard(root, cloud, user.uid, logout);
+          stop = openTeacherAccess(root, cloud, user, logout, offline);
           return;
         }
         setMsg(status, '');
@@ -3823,7 +3826,7 @@ function openClassroom() {
           if (signup && resend) await resend();
         });
       } }, h('h2', null, '교사 로그인'),
-        p_('학급별로 그림 대화와 편지를 모아 보세요. 처음이라면 교사 계정을 만들고 이메일을 인증하세요.'),
+        p_('처음이라면 계정을 만들고 이메일을 인증한 뒤 교사 승인을 신청하세요. 최고 관리자가 승인하면 학급별로 기록을 모아 볼 수 있습니다.'),
         h('label', null, '이메일', email), h('label', null, '비밀번호', password),
         h('div', { class: 'row' }, login, change, reset), status);
       root.replaceChildren(form, h('div', { class: 'row' }, offline));
@@ -3832,6 +3835,157 @@ function openClassroom() {
       root.append(h('button', { class: 'btn', onclick: openClassroom }, '다시 연결'));
     });
   }, 'classroom');
+}
+
+/* 관리자 지정과 교사 승인은 Firestore 규칙에서 검증한다. 신청자는 자기 상태만 구독한다. */
+function openTeacherAccess(root, cloud, user, logout, offline) {
+  const { F, db } = cloud;
+  const ref = F.doc(db, 'teacherAccess', user.uid);
+  let stopped = false, unsubscribe, closeView;
+  const active = () => !stopped && root.isConnected;
+  const clear = () => { closeView?.(); closeView = null; root.replaceChildren(); };
+  const back = h('button', { class: 'btn', onclick: openClassroom }, '다시 확인');
+  function fail(error) {
+    if (!active()) return;
+    clear();
+    root.append(p_(cloudError(error)), h('div', { class: 'row' }, back, logout, offline));
+  }
+  function showApplication() {
+    const name = h('input', { maxlength: 40, autocomplete: 'name', placeholder: '신청자 이름' });
+    const school = h('input', { maxlength: 80, placeholder: '학교 또는 소속' });
+    const send = h('button', { class: 'btn primary', type: 'submit' }, '교사 승인 신청');
+    const status = msgEl();
+    root.append(h('form', { class: 'teacher-login', onsubmit: async event => {
+      event.preventDefault();
+      if (send.disabled) return;
+      send.disabled = true;
+      setMsg(status, '신청서를 보내고 있습니다…');
+      try {
+        await F.setDoc(ref, { email: user.email, name: name.value.trim(), school: school.value.trim(),
+          status: 'pending', requestedAt: F.serverTimestamp() });
+      } catch (error) { setMsg(status, cloudError(error), 'bad'); send.disabled = false; }
+    } }, h('h2', null, '교사 권한 신청'), p_(user.email),
+      p_('최고 관리자가 이메일과 아래 정보를 확인하고 승인하면 학급을 만들 수 있습니다. 학생은 신청 없이 게임에서 바로 제출할 수 있어요.'),
+      h('label', null, '이름 (선택)', name), h('label', null, '학교 · 소속 (선택)', school),
+      h('div', { class: 'row' }, send), status), h('div', { class: 'row' }, logout, offline));
+  }
+  function showAccess(snapshot) {
+    if (!active() || snapshot.metadata.hasPendingWrites) return;
+    // 이전에 내려받은 승인 정보만으로는 학급 화면을 열지 않는다.
+    if (snapshot.metadata.fromCache) {
+      clear();
+      root.append(p_('서버에서 교사 권한을 확인하고 있습니다. 인터넷 연결을 확인하세요.'), h('div', { class: 'row' }, back, logout, offline));
+      return;
+    }
+    clear();
+    const record = snapshot.data();
+    if (!record) return showApplication();
+    if (record.email !== user.email) return fail({ code: 'permission-denied' });
+    if (record.status === 'approved') {
+      closeView = teacherDashboard(root, cloud, user.uid, logout);
+      return;
+    }
+    const waiting = record.status === 'pending';
+    root.append(h('div', { class: 'teacher-login' },
+      h('h2', null, waiting ? '교사 승인 대기 중' : '교사 권한이 없습니다'),
+      p_(record.email), p_(waiting ? '신청이 접수되었습니다. 승인되면 이 화면에 학급이 표시됩니다. 나중에 다시 로그인해도 됩니다.'
+        : '신청이 거절되었거나 권한이 회수되었습니다. 이용이 필요하면 최고 관리자에게 문의하세요.'),
+      h('div', { class: 'row' }, back, logout, offline)));
+  }
+  async function start() {
+    const config = F.doc(db, 'system', 'admin');
+    let invitation;
+    try { invitation = await F.getDocFromServer(config); }
+    catch (error) { if (error.code !== 'permission-denied') throw error; }
+    if (!active()) return;
+    if (!invitation?.exists()) {
+      unsubscribe = F.onSnapshot(ref, { includeMetadataChanges: true }, showAccess, fail);
+      return;
+    }
+    // 사전에 지정된 이메일을 인증한 계정만 최초 1회 자신의 UID에 연결할 수 있다.
+    if (!invitation.data().uid) {
+      await F.runTransaction(db, async tx => {
+        const bound = (await tx.get(config)).data().uid;
+        if (!bound) tx.update(config, { uid: user.uid });
+      });
+    }
+    if (!active()) return;
+    closeView = teacherDashboard(root, cloud, user.uid, logout);
+    const manage = h('button', { class: 'btn primary', onclick: () => {
+      clear();
+      closeView = teacherApprovals(root, cloud, logout);
+    } }, '교사 승인 관리');
+    root.prepend(h('div', { class: 'record-tools class-state' }, h('strong', null, '최고 관리자'), manage));
+  }
+  root.replaceChildren(p_('교사 권한을 확인하고 있습니다…'), logout);
+  start().catch(fail);
+  return () => { stopped = true; unsubscribe?.(); clear(); };
+}
+
+function teacherApprovals(root, { F, db }, logout) {
+  const labels = { pending: '승인 대기', approved: '승인됨', revoked: '거절 · 회수' };
+  const filter = h('select', { 'aria-label': '승인 상태' }, h('option', { value: 'all' }, '전체 신청'),
+    Object.entries(labels).map(([value, label]) => h('option', { value }, label)));
+  const search = h('input', { type: 'search', placeholder: '이메일 · 이름 · 학교 찾기', 'aria-label': '신청자 찾기' });
+  const list = h('div', { class: 'record-list' }), status = msgEl(), count = h('strong');
+  const back = h('button', { class: 'btn', onclick: openClassroom }, '내 학급으로');
+  let entries = [], busy = false;
+  async function review(item, approve, label) {
+    const note = approve ? '승인하면 학급을 관리할 수 있고, 이전에 열어 둔 수업도 제출이 재개됩니다.'
+      : item.status === 'approved' ? '학급 접근과 학생 제출이 즉시 중단됩니다. 기존 기록은 보관됩니다.' : '신청자는 교사 기능을 사용할 수 없습니다.';
+    if (busy || !confirm(item.email + '\n' + label + ' 처리를 진행할까요?\n' + note)) return;
+    busy = true; draw(); setMsg(status, '처리하고 있습니다…');
+    try {
+      const changed = await F.runTransaction(db, async tx => {
+        const current = (await tx.get(item.ref)).data();
+        if (current?.status !== item.status || current.reviewedAt?.toMillis() !== item.reviewedAt?.toMillis()) return false;
+        tx.update(item.ref, { status: approve ? 'approved' : 'revoked', reviewedAt: F.serverTimestamp() });
+        return true;
+      });
+      setMsg(status, changed ? item.email + ' · ' + label + ' 완료' : '이미 처리된 신청입니다. 현재 상태를 확인하세요.', changed ? 'good' : 'bad');
+    } catch (error) { setMsg(status, cloudError(error), 'bad'); }
+    finally { busy = false; draw(); }
+  }
+  function draw() {
+    const query = search.value.trim().toLowerCase();
+    const shown = entries.filter(item => (filter.value === 'all' || item.status === filter.value)
+      && [item.email, item.name, item.school].some(field => field.toLowerCase().includes(query)));
+    count.textContent = '승인 대기 ' + entries.filter(item => item.status === 'pending').length + '건 · 전체 ' + entries.length + '건';
+    list.replaceChildren();
+    if (!shown.length) list.append(h('div', { class: 'record-empty' }, entries.length ? '조건에 맞는 신청이 없습니다.' : '아직 신청이 없습니다.'));
+    for (const item of shown) {
+      const action = (approve, label) => h('button', { class: approve ? 'btn primary' : 'btn', disabled: busy,
+        onclick: () => review(item, approve, label) }, label);
+      const date = value => value.toDate().toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' });
+      list.append(h('div', { class: 'record-tools class-state' },
+        h('div', { class: 'applicant' }, h('strong', null, item.email),
+          h('p', null, [item.name, item.school].filter(Boolean).join(' · ') || '추가 정보 없음'),
+          h('p', { class: 'small muted' }, labels[item.status] + ' · 신청 ' + date(item.requestedAt)
+            + (item.reviewedAt ? ' · 처리 ' + date(item.reviewedAt) : ''))),
+        h('div', { class: 'row' },
+          item.status !== 'approved' && action(true, item.status === 'pending' ? '승인' : '다시 승인'),
+          item.status !== 'revoked' && action(false, item.status === 'pending' ? '신청 거절' : '권한 회수'))));
+    }
+  }
+  search.addEventListener('input', draw); filter.addEventListener('change', draw);
+  root.replaceChildren(h('div', { class: 'record-tools' }, h('h2', null, '교사 승인 관리'),
+    h('div', { class: 'row' }, back, logout)),
+    p_('이메일은 인증된 주소입니다. 이름과 소속은 신청자가 직접 적었으니 교사 본인인지 확인한 뒤 승인하세요.'),
+    h('div', { class: 'record-tools' }, count, h('div', { class: 'row' }, search, filter)), status, list);
+  setMsg(status, '신청 목록을 불러오고 있습니다…');
+  let loaded = false;
+  return F.onSnapshot(F.collection(db, 'teacherAccess'), { includeMetadataChanges: true }, snapshot => {
+    if (snapshot.metadata.hasPendingWrites) return;
+    if (snapshot.metadata.fromCache) {
+      loaded = false; entries = []; list.replaceChildren(); count.textContent = '';
+      setMsg(status, '서버에 연결되면 신청 목록이 표시됩니다.');
+      return;
+    }
+    if (!loaded) { loaded = true; setMsg(status, ''); }
+    entries = snapshot.docs.map(doc => ({ ...doc.data(), ref: doc.ref })).sort((a, b) =>
+      Number(b.status === 'pending') - Number(a.status === 'pending') || b.requestedAt.toMillis() - a.requestedAt.toMillis());
+    draw();
+  }, error => { entries = []; list.replaceChildren(); setMsg(status, cloudError(error), 'bad'); });
 }
 
 function teacherDashboard(root, { F, db }, uid, logout) {
@@ -4228,7 +4382,7 @@ function openTeacher() {
       h('div', { style: { display: 'grid', gap: '16px' } },
         h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: openClassroom }, '교사용 · 모둠 기록')),
         h('div', null, h('h3', null, '모둠 기록 받기'), h('ol', null,
-          h('li', null, '교사 계정을 만들고 이메일을 인증하세요. 학급을 만들거나 선택한 뒤 ‘새 수업 → 수업 코드 열기’를 누릅니다. 교사 창을 닫아도 ‘수업 마감’ 전까지 제출할 수 있습니다.'),
+          h('li', null, '이메일 인증 후 ‘교사 승인 신청’을 누르세요. 승인되면 학급을 만들거나 선택한 뒤 ‘새 수업 → 수업 코드 열기’를 누릅니다. 교사 창을 닫아도 ‘수업 마감’ 전까지 제출할 수 있습니다.'),
           h('li', null, '학생은 수첩 또는 엔딩에서 ‘모둠 기록 제출’을 누르고 모둠 이름과 내용을 확인합니다. 수업 코드를 입력한 뒤 ‘선생님께 보내기’를 누릅니다. 이어서 쓴 글은 다시 제출해야 합니다.'),
           h('li', null, '연결이 안 되면 모둠별 제출 파일(.json)을 비공개로 받아 해당 수업의 ‘이 수업에 파일 불러오기’에서 여러 개를 선택합니다.'),
           h('li', null, '화면 공유를 끄고 ‘글 보기’를 누릅니다. 모둠을 펼치면 작품에 표시한 곳, 그림 대화, 편지와 답장이 보입니다. 학급별로 ‘전체 수업 · 누적 보기’를 선택해 비교하거나 CSV로 저장하세요. 공용 기기에서는 로그아웃하세요.'))),

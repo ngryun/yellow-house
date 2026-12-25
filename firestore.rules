@@ -1,11 +1,58 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function teacher(uid) {
+    function verified() {
       return request.auth != null
-        && request.auth.uid == uid
         && request.auth.token.firebase.sign_in_provider == 'password'
         && request.auth.token.email_verified == true;
+    }
+
+    function adminConfig() {
+      return get(/databases/$(database)/documents/system/admin).data;
+    }
+
+    function admin() {
+      return verified() && request.auth.uid == adminConfig().uid
+        && request.auth.token.email.lower() == adminConfig().email;
+    }
+
+    function access(uid) {
+      return get(/databases/$(database)/documents/teacherAccess/$(uid)).data;
+    }
+
+    function teacher(uid) {
+      return verified() && request.auth.uid == uid
+        && (admin() || (access(request.auth.uid).status == 'approved'
+          && access(request.auth.uid).email == request.auth.token.email));
+    }
+
+    // 관리자의 이메일은 서버에서 미리 지정한다. 최초 인증 후에는 UID도 고정한다.
+    match /system/admin {
+      function invited() {
+        return verified() && request.auth.token.email.lower() == resource.data.email;
+      }
+      allow get: if invited() && resource.data.uid in ['', request.auth.uid];
+      allow update: if invited() && resource.data.uid == ''
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid'])
+        && request.resource.data.uid == request.auth.uid;
+    }
+
+    match /teacherAccess/{uid} {
+      allow get: if (verified() && request.auth.uid == uid) || admin();
+      allow list: if admin();
+      allow create: if verified() && request.auth.uid == uid
+        && request.auth.token.email.lower() != adminConfig().email
+        && request.resource.data.keys().hasOnly(['email', 'name', 'school', 'status', 'requestedAt'])
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.name is string && request.resource.data.name.size() <= 40
+        && request.resource.data.school is string && request.resource.data.school.size() <= 80
+        && request.resource.data.status == 'pending'
+        && request.resource.data.requestedAt == request.time;
+      allow update: if admin() && request.auth.uid != uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedAt'])
+        && request.resource.data.reviewedAt == request.time
+        && request.resource.data.status in ['approved', 'revoked']
+        && request.resource.data.status != resource.data.status;
     }
 
     function label(value) {
@@ -45,7 +92,8 @@ service cloud.firestore {
           return request.auth != null
             && request.auth.token.firebase.sign_in_provider == 'anonymous'
             && request.auth.uid == request.resource.data.submitter
-            && lesson().open == true;
+            && lesson().open == true
+            && (lesson().owner == adminConfig().uid || access(lesson().owner).status == 'approved');
         }
         // 교사 화면에서 payload의 작품, 좌표, 글 길이까지 검사한 뒤 표시한다.
         function valid() {
