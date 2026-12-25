@@ -70,6 +70,12 @@
 - **권한 회수**를 누르면 해당 교사의 학급과 기록 접근이 차단되고 열린 수업의 제출도 중지됩니다. 기존 기록은 보관됩니다. **다시 승인**하면 접근 권한이 복구되고 마감하지 않은 수업의 제출도 재개됩니다.
 - 최고 관리자도 다른 교사의 학급이나 학생 글을 열람할 수 없습니다. 이미 내려받은 파일은 권한을 회수해도 기기에 남습니다.
 
+#### 가입 신청 이메일 알림
+
+최고 관리자의 비공개 Google Apps Script가 5분마다 승인 대기 목록을 확인합니다. 새 신청이 있으면 새 신청 건수, 전체 대기 건수, [교사 화면 링크](https://ngryun.github.io/yellow-house/#teacher)를 한 통에 묶어 보냅니다. 확인 전에 처리된 신청은 알리지 않습니다. 메일에는 신청자 정보나 학생 글이 들어가지 않습니다.
+
+관리자는 Apps Script에서 `stopNotifications`로 알림을 중지하고 `installNotifications`로 다시 시작할 수 있습니다. 처음 실행할 때와 재시작할 때도 아직 알리지 않은 대기 건을 확인합니다. 메일 발송에 실패하면 다음 확인 때 다시 시도합니다.
+
 ### 학습 목표
 
 1. 빈센트 반 고흐의 작품을 시기와 장소의 맥락 속에서 감상하고, 그의 팔레트가 어떻게 바뀌었는지 설명할 수 있다.
@@ -186,3 +192,9 @@ Node.js, Java, Firebase CLI가 설치된 개발 환경에서 다음 명령으로
 ```sh
 firebase emulators:exec --project demo-yellow-house --only auth,firestore "node tests/firestore.mjs"
 ```
+
+### 알림 스크립트 운영
+
+- [알림 코드](apps-script/Code.gs)와 [권한 설정](apps-script/appsscript.json)을 별도 비공개 Apps Script 프로젝트에 적용합니다. GitHub에 코드를 올려도 실행 중인 스크립트가 자동 갱신되지는 않습니다.
+- 설치 계정은 Firestore 조회 권한이 있고 `system/admin`의 이메일과 일치해야 합니다. 최초 한 번 `installNotifications`를 실행하고 Google 권한을 승인합니다. 웹 앱으로 공개하거나 서비스 계정 키를 저장할 필요가 없습니다. 프로젝트 편집 권한은 다른 사람에게 공유하지 마세요.
+- 스크립트는 관리자 이메일과 승인 대기 신청 시각을 조회합니다. 마지막으로 알린 신청 시각은 스크립트 속성에 보관합니다. `node tests/apps-script.mjs`로 실제 메일을 보내지 않고 발송과 중복 방지를 검사할 수 있습니다.
