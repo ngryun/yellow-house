@@ -3865,7 +3865,7 @@ function openTeacherAccess(root, cloud, user, logout, offline) {
           status: 'pending', requestedAt: F.serverTimestamp() });
       } catch (error) { setMsg(status, cloudError(error), 'bad'); send.disabled = false; }
     } }, h('h2', null, '교사 권한 신청'), p_(user.email),
-      p_('최고 관리자가 이메일과 아래 정보를 확인하고 승인하면 학급을 만들 수 있습니다. 학생은 신청 없이 게임에서 바로 제출할 수 있어요.'),
+      p_('최고 관리자가 승인하면 이 이메일로 안내를 보내 드립니다. 학생은 신청 없이 게임에서 바로 제출할 수 있어요.'),
       h('label', null, '이름 (선택)', name), h('label', null, '학교 · 소속 (선택)', school),
       h('div', { class: 'row' }, send), status), h('div', { class: 'row' }, logout, offline));
   }
@@ -3877,8 +3877,10 @@ function openTeacherAccess(root, cloud, user, logout, offline) {
       root.append(p_('서버에서 교사 권한을 확인하고 있습니다. 인터넷 연결을 확인하세요.'), h('div', { class: 'row' }, back, logout, offline));
       return;
     }
-    clear();
     const record = snapshot.data();
+    // 승인 메일 발송 상태만 바뀔 때는 교사가 열어 둔 수업과 작성 중인 내용을 유지한다.
+    if (closeView && record?.status === 'approved' && record.email === user.email) return;
+    clear();
     if (!record) return showApplication();
     if (record.email !== user.email) return fail({ code: 'permission-denied' });
     if (record.status === 'approved') {
@@ -3888,7 +3890,7 @@ function openTeacherAccess(root, cloud, user, logout, offline) {
     const waiting = record.status === 'pending';
     root.append(h('div', { class: 'teacher-login' },
       h('h2', null, waiting ? '교사 승인 대기 중' : '교사 권한이 없습니다'),
-      p_(record.email), p_(waiting ? '신청이 접수되었습니다. 승인되면 이 화면에 학급이 표시됩니다. 나중에 다시 로그인해도 됩니다.'
+      p_(record.email), p_(waiting ? '신청이 접수되었습니다. 승인되면 이 화면에 학급이 표시되고 위 주소로 안내 메일이 발송됩니다. 창을 닫아도 됩니다.'
         : '신청이 거절되었거나 권한이 회수되었습니다. 이용이 필요하면 최고 관리자에게 문의하세요.'),
       h('div', { class: 'row' }, back, logout, offline)));
   }
@@ -3931,18 +3933,21 @@ function teacherApprovals(root, { F, db }, logout) {
   const back = h('button', { class: 'btn', onclick: openClassroom }, '내 학급으로');
   let entries = [], busy = false;
   async function review(item, approve, label) {
-    const note = approve ? '승인하면 학급을 관리할 수 있고, 이전에 열어 둔 수업도 제출이 재개됩니다.'
+    const note = approve ? '위 주소로 승인 안내 메일이 발송됩니다. 승인 즉시 학급 관리와 열려 있던 수업의 제출이 가능해집니다.'
       : item.status === 'approved' ? '학급 접근과 학생 제출이 즉시 중단됩니다. 기존 기록은 보관됩니다.' : '신청자는 교사 기능을 사용할 수 없습니다.';
     if (busy || !confirm(item.email + '\n' + label + ' 처리를 진행할까요?\n' + note)) return;
     busy = true; draw(); setMsg(status, '처리하고 있습니다…');
     try {
       const changed = await F.runTransaction(db, async tx => {
         const current = (await tx.get(item.ref)).data();
-        if (current?.status !== item.status || current.reviewedAt?.toMillis() !== item.reviewedAt?.toMillis()) return false;
-        tx.update(item.ref, { status: approve ? 'approved' : 'revoked', reviewedAt: F.serverTimestamp() });
+        if (current?.status !== item.status || current.email !== item.email ||
+            (current.reviewedAt || item.reviewedAt) && !current.reviewedAt?.isEqual(item.reviewedAt)) return false;
+        tx.update(item.ref, { status: approve ? 'approved' : 'revoked', reviewedAt: F.serverTimestamp(),
+          approvalMail: approve ? 'queued' : 'cancelled' });
         return true;
       });
-      setMsg(status, changed ? item.email + ' · ' + label + ' 완료' : '이미 처리된 신청입니다. 현재 상태를 확인하세요.', changed ? 'good' : 'bad');
+      setMsg(status, changed ? item.email + ' · ' + label + ' 완료' + (approve ? ' · 안내 메일 발송 예약' : '')
+        : '이미 처리된 신청입니다. 현재 상태를 확인하세요.', changed ? 'good' : 'bad');
     } catch (error) { setMsg(status, cloudError(error), 'bad'); }
     finally { busy = false; draw(); }
   }
@@ -3957,11 +3962,13 @@ function teacherApprovals(root, { F, db }, logout) {
       const action = (approve, label) => h('button', { class: approve ? 'btn primary' : 'btn', disabled: busy,
         onclick: () => review(item, approve, label) }, label);
       const date = value => value.toDate().toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' });
+      const mail = item.approvalMail === 'sent' ? '승인 메일 발송 완료' : item.approvalMail === 'queued' ? '승인 메일 발송 대기' : '';
       list.append(h('div', { class: 'record-tools class-state' },
         h('div', { class: 'applicant' }, h('strong', null, item.email),
           h('p', null, [item.name, item.school].filter(Boolean).join(' · ') || '추가 정보 없음'),
           h('p', { class: 'small muted' }, labels[item.status] + ' · 신청 ' + date(item.requestedAt)
-            + (item.reviewedAt ? ' · 처리 ' + date(item.reviewedAt) : ''))),
+            + (item.reviewedAt ? ' · 처리 ' + date(item.reviewedAt) : '')),
+          item.status === 'approved' && mail && h('p', { class: 'small' }, mail)),
         h('div', { class: 'row' },
           item.status !== 'approved' && action(true, item.status === 'pending' ? '승인' : '다시 승인'),
           item.status !== 'revoked' && action(false, item.status === 'pending' ? '신청 거절' : '권한 회수'))));

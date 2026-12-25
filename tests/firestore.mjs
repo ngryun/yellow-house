@@ -38,16 +38,25 @@ function write(path, user, data, timestamp, status) {
 const classPath = user => 'teachers/' + user.localId + '/classes/' + classId;
 const access = user => 'teacherAccess/' + user.localId;
 const application = user => ({ email: user.email, name: '미술 교사', school: '테스트 학교', status: 'pending' });
-const review = (actor, user, status, expected) => write(access(user), actor, { status }, 'reviewedAt', expected);
+const review = (actor, user, status, expected) => write(access(user), actor, {
+  status, approvalMail: status === 'approved' ? 'queued' : 'cancelled'
+}, 'reviewedAt', expected);
 const config = 'system/admin';
+// 'owner'는 로컬 Firestore 에뮬레이터에서만 사용하는 관리자 토큰이다.
+const server = { idToken: 'owner' };
+async function checkMail(user, state) {
+  const record = await read(access(user), user, 200);
+  assert.equal(record.fields.approvalMail.stringValue, state);
+  assert.equal(record.fields.email.stringValue, user.email);
+  return record;
+}
 async function teacher(initializeAdmin = false) {
   const credentials = { email: randomBytes(8).toString('hex') + '@example.org', password: randomBytes(10).toString('hex'), returnSecureToken: true };
   const user = await account('signUp', credentials);
   await write(classPath(user), user, { name: '학급' }, 'createdAt', 403);
   await write(access(user), user, application(user), 'requestedAt', 403);
   if (initializeAdmin) {
-    // 'owner'는 로컬 Firestore 에뮬레이터에서만 사용하는 관리자 토큰이다.
-    await write(config, { idToken: 'owner' }, { email: credentials.email, uid: '' });
+    await write(config, server, { email: credentials.email, uid: '' });
     await read(config, user, 403);
     await write(config, user, { uid: user.localId }, null, 403);
   }
@@ -74,6 +83,7 @@ await write(group, owner, { name: '학급' }, 'createdAt', 403);
 await write(access(student), student, application(owner), 'requestedAt', 403);
 await write(access(stranger), owner, application(owner), 'requestedAt', 403);
 for (const override of [{ status: 'approved' }, { status: 'admin' }, { email: admin.email }, { role: 'admin' },
+  { approvalMail: 'queued' }, { approvalMail: 'sent' },
   { name: '가'.repeat(41) }, { school: '가'.repeat(81) }]) {
   await write(access(owner), owner, { ...application(owner), ...override }, 'requestedAt', 403);
 }
@@ -92,13 +102,40 @@ await write(classPath(admin), admin, { name: '관리자 본인 학급' }, 'creat
 await read('teacherAccess', admin, 200);
 await read(access(owner), admin, 200);
 await review(admin, owner, 'admin', 403);
-await write(access(owner), admin, { status: 'approved' }, null, 403);
-await write(access(owner), admin, { status: 'approved', email: stranger.email }, 'reviewedAt', 403);
+const approve = { status: 'approved', approvalMail: 'queued' };
+await write(access(owner), admin, approve, null, 403);
+await write(access(owner), admin, { status: 'approved' }, 'reviewedAt', 403);
+await write(access(owner), admin, { ...approve, email: stranger.email }, 'reviewedAt', 403);
+await write(access(owner), admin, { ...approve, approvalMail: 'sent' }, 'reviewedAt', 403);
+await write(access(owner), admin, { ...approve, approvalMail: 'cancelled' }, 'reviewedAt', 403);
+await write(access(owner), admin, { status: 'revoked', approvalMail: 'queued' }, 'reviewedAt', 403);
 await review(admin, owner, 'approved');
 await review(admin, owner, 'approved', 403);
+const queued = await checkMail(owner, 'queued');
+for (const actor of [admin, owner, stranger, student, undefined]) {
+  await write(access(owner), actor, { approvalMail: 'sent' }, 'reviewedAt', 403);
+}
+// 실제 발송 없이 서버의 조건부 발송 완료 처리만 재현한다.
+const markSent = { writes: [{
+  update: { name: queued.name, fields: { approvalMail: { stringValue: 'sent' } } },
+  updateMask: { fieldPaths: ['approvalMail'] },
+  currentDocument: { updateTime: queued.updateTime }
+}] };
+await request(db + ':commit', { user: server, body: markSent });
+const sent = await checkMail(owner, 'sent');
+assert.equal(sent.fields.status.stringValue, 'approved');
+assert.equal(sent.fields.reviewedAt.timestampValue, queued.fields.reviewedAt.timestampValue);
+await request(db + ':commit', { user: server, body: markSent, status: 400 });
+for (const actor of [admin, owner, stranger, student, undefined]) {
+  await write(access(owner), actor, { approvalMail: 'queued' }, null, 403);
+  await review(actor, owner, 'approved', 403);
+}
+await write(access(owner), admin, { status: 'revoked' }, 'reviewedAt', 403);
 await write(access(stranger), stranger, application(stranger), 'requestedAt');
 await review(admin, stranger, 'revoked');
+await checkMail(stranger, 'cancelled');
 await review(admin, stranger, 'approved');
+await checkMail(stranger, 'queued');
 for (const actor of [student, stranger, undefined]) await read(access(owner), actor, 403);
 for (const actor of [student, owner, stranger, undefined]) await read('teacherAccess', actor, 403);
 for (const actor of [owner, stranger, admin]) await remove(access(owner), actor, 403);
@@ -128,10 +165,12 @@ for (const path of [group, lesson, reports, report]) {
   for (const actor of [student, stranger, admin, undefined]) await read(path, actor, 403);
 }
 for (const actor of [student, stranger, admin]) await remove(report, actor, 403);
+await review(admin, stranger, 'revoked');
+await checkMail(stranger, 'cancelled');
 
 // 기존 로그인 토큰과 열려 있는 수업 코드도 회수 직후부터 차단한다.
 await review(admin, owner, 'revoked');
-await read(access(owner), owner, 200);
+await checkMail(owner, 'cancelled');
 await review(owner, owner, 'approved', 403);
 await review(admin, owner, 'pending', 403);
 await write(access(owner), owner, application(owner), 'requestedAt', 403);
@@ -142,6 +181,7 @@ await remove(report, owner, 403);
 await write(report, student, { ...entry, revision: 3 }, 'submittedAt', 403);
 await write(reports + '/' + randomBytes(16).toString('hex'), student, entry, 'submittedAt', 403);
 await review(admin, owner, 'approved');
+await checkMail(owner, 'queued');
 await read(report, owner, 200);
 await write(report, student, { ...entry, revision: 3 }, 'submittedAt');
 await write(lesson, owner, { open: false });
@@ -149,4 +189,4 @@ await write(report, student, { ...entry, revision: 4 }, 'submittedAt', 403);
 await write(reports + '/' + randomBytes(16).toString('hex'), student, entry, 'submittedAt', 403);
 await read(report, owner, 200);
 await remove(report, owner, 200);
-console.log('PASS · administrator binding, teacher approval, revocation and restoration, class privacy, student submissions, report isolation, revision, size, closure, deletion');
+console.log('PASS · administrator binding, teacher approval, mail queue and cancellation, server delivery, revocation and restoration, class privacy, student submissions, report isolation, revision, size, closure, deletion');
