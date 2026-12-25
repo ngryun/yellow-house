@@ -46,11 +46,21 @@ service cloud.firestore {
           || (previous in ['rejected', 'revoked'] && next == 'approved');
       }
 
+      // 사유가 있으면 결정과 함께 새 기록을 남기고, 없으면 기존 기록을 유지한다.
+      function newHistoryEntry(id) {
+        let path = /databases/$(database)/documents/teacherAccess/$(uid)/decisionHistory/$(id);
+        return id is string && id.matches('[a-zA-Z0-9]{20}')
+          && !exists(path) && getAfter(path).data.reviewedAt == request.time;
+      }
+
       function validReason() {
         let data = request.resource.data;
-        return !('decisionReason' in data)
-          || (data.status in ['rejected', 'revoked']
-            && data.decisionReason is string && data.decisionReason.size() <= 500);
+        let reason = data.get('decisionReason', '');
+        return (!('decisionReason' in data)
+            || (data.status in ['rejected', 'revoked'] && reason is string && reason.size() <= 500))
+          && (reason == ''
+            ? !data.diff(resource.data).affectedKeys().hasAny(['lastReasonId'])
+            : newHistoryEntry(data.lastReasonId));
       }
 
       allow get: if (verified() && request.auth.uid == uid) || admin();
@@ -66,10 +76,26 @@ service cloud.firestore {
       // 승인, 거절, 회수와 동시에 해당 결정의 안내 메일을 예약한다.
       // 발송 완료는 서버에서만 기록하며 수신 주소는 신청 당시의 인증 이메일로 고정한다.
       allow update: if admin() && request.auth.uid != uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedAt', 'approvalMail', 'decisionReason'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedAt', 'approvalMail', 'decisionReason', 'lastReasonId'])
         && request.resource.data.reviewedAt == request.time
         && request.resource.data.approvalMail == 'queued'
         && validDecision() && validReason();
+
+      // 신청자 본인이 읽는 신청 문서와 분리한다. 확정된 기록은 앱에서 변경할 수 없다.
+      match /decisionHistory/{id} {
+        function matchesDecision() {
+          let decision = getAfter(/databases/$(database)/documents/teacherAccess/$(uid)).data;
+          let entry = request.resource.data;
+          return decision.lastReasonId == id && decision.reviewedAt == request.time
+            && entry.keys().hasOnly(['status', 'reason', 'reviewedAt'])
+            && entry.reviewedAt == request.time
+            && entry.status in ['rejected', 'revoked'] && entry.status == decision.status
+            && entry.reason == decision.decisionReason && entry.reason.size() > 0;
+        }
+
+        allow read: if admin();
+        allow create: if admin() && matchesDecision();
+      }
     }
 
     function label(value) {

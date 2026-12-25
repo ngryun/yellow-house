@@ -377,6 +377,8 @@ a{color:var(--rose)}
 .decision-dialog::backdrop{background:var(--scrim)}
 .decision-dialog .row{justify-content:flex-end;margin-top:6px}
 .decision-dialog bdi{color:var(--rose-hi);overflow-wrap:anywhere}
+.reason-history .record-list{max-height:50dvh;overflow-y:auto}
+.reason-history .record-text{margin-top:6px}
 .collection h2{margin:0;font:1.45rem var(--f-display)}
 @media(max-width:780px){.class-menus{grid-template-columns:minmax(0,1fr)}.class-menus .btn{padding:0 12px}}
 .class-code{font:500 clamp(1.42rem,4vw,2rem)/1.4 var(--f-mono);color:var(--rose-hi);letter-spacing:.035em}
@@ -3951,7 +3953,57 @@ function teacherApprovals(root, { F, db }, logout) {
   const search = h('input', { type: 'search', placeholder: '이메일 · 이름 · 학교 찾기', 'aria-label': '신청자 찾기' });
   const list = h('div', { class: 'record-list' }), status = msgEl(), count = h('strong');
   const back = h('button', { class: 'btn', onclick: openClassroom }, '내 학급으로');
+  const date = value => value.toDate().toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' });
   let entries = [], busy = false;
+  function openDialog(content) {
+    const dialog = h('dialog', { class: 'decision-dialog', 'aria-labelledby': 'decision-title',
+      onkeydown: event => { if (event.key === 'Escape') event.stopPropagation(); },
+      oncancel: event => { if (busy) event.preventDefault(); }, onclose: () => dialog.remove() }, content);
+    root.append(dialog);
+    dialog.showModal();
+    return dialog;
+  }
+  function showReasons(item) {
+    const records = h('div', { class: 'record-list', tabindex: 0, role: 'region', 'aria-label': '최근 사유부터 보기' });
+    const feedback = msgEl();
+    const more = h('button', { class: 'btn small', onclick: load }, '이전 사유 더 보기');
+    const dialog = openDialog(h('div', { class: 'collection reason-history' },
+      h('div', { class: 'record-tools' }, h('h2', { id: 'decision-title' }, '사유 기록'),
+        h('button', { class: 'btn small', onclick: () => dialog.close() }, '닫기')),
+      h('bdi', { dir: 'ltr' }, item.email), records, feedback, more));
+    const pageSize = 10;
+    let cursor;
+    async function load() {
+      more.disabled = true;
+      setMsg(feedback, '사유 기록을 불러오고 있습니다…');
+      try {
+        const query = F.query(F.collection(item.ref, 'decisionHistory'), F.orderBy('reviewedAt', 'desc'),
+          ...(cursor ? [F.startAfter(cursor)] : []), F.limit(pageSize + 1));
+        const page = await F.getDocsFromServer(query);
+        if (!dialog.open || !dialog.isConnected) return;
+        const previous = records.lastElementChild;
+        for (const doc of page.docs.slice(0, pageSize)) {
+          const entry = doc.data();
+          records.append(h('div', { class: 'class-state' },
+            h('div', { class: 'record-tools' }, h('strong', null, notices[entry.status]),
+              h('time', { class: 'small muted', datetime: entry.reviewedAt.toDate().toISOString() }, date(entry.reviewedAt))),
+            h('p', { class: 'record-text' }, entry.reason)));
+          cursor = doc;
+        }
+        setMsg(feedback, cursor ? '' : '저장된 사유가 없습니다.');
+        more.hidden = page.size <= pageSize;
+        more.textContent = '이전 사유 더 보기';
+        if (previous?.nextElementSibling) {
+          records.focus({ preventScroll: true });
+          previous.nextElementSibling.scrollIntoView({ block: 'start' });
+        }
+      } catch {
+        setMsg(feedback, '사유 기록을 불러오지 못했습니다. 연결과 관리자 권한을 확인하세요.', 'bad');
+        more.textContent = '다시 시도';
+      } finally { more.disabled = false; }
+    }
+    load();
+  }
   function confirmReview(item, decision, label) {
     if (busy) return;
     if (decision === 'approved') {
@@ -3973,11 +4025,9 @@ function teacherApprovals(root, { F, db }, logout) {
       p_(effects[decision]),
       h('div', { class: 'record-tools' }, h('label', { for: reason.id }, '사유 (선택)'), size),
       reason,
-      h('p', { id: 'reason-help', class: 'small muted' }, '입력한 사유는 이 선생님께 보내는 메일에 포함됩니다. 비워 두면 기본 안내만 발송됩니다.'),
+      h('p', { id: 'reason-help', class: 'small muted' }, '입력한 사유는 이 선생님께 보내는 메일에 포함되며 최고 관리자용 기록으로 남습니다. 비워 두면 기본 안내만 발송됩니다.'),
       feedback, h('div', { class: 'row' }, cancel, submit));
-    const dialog = h('dialog', { class: 'decision-dialog', 'aria-labelledby': 'decision-title',
-      onkeydown: event => { if (event.key === 'Escape') event.stopPropagation(); },
-      oncancel: event => { if (busy) event.preventDefault(); }, onclose: () => dialog.remove() }, form);
+    const dialog = openDialog(form);
     form.onsubmit = async event => {
       event.preventDefault();
       if (busy) return;
@@ -3985,8 +4035,6 @@ function teacherApprovals(root, { F, db }, logout) {
       if (await review(item, decision, label, reason.value.trim(), feedback)) dialog.close();
       else submit.disabled = cancel.disabled = reason.readOnly = false;
     };
-    root.append(dialog);
-    dialog.showModal();
   }
   async function review(item, decision, label, reason = '', feedback = status) {
     busy = true; draw(); setMsg(feedback, '처리하고 있습니다…');
@@ -3995,8 +4043,15 @@ function teacherApprovals(root, { F, db }, logout) {
         const current = (await tx.get(item.ref)).data();
         if (current?.status !== item.status || current.email !== item.email ||
             (current.reviewedAt || item.reviewedAt) && !current.reviewedAt?.isEqual(item.reviewedAt)) return false;
-        tx.update(item.ref, { status: decision, reviewedAt: F.serverTimestamp(), approvalMail: 'queued',
-          decisionReason: reason || F.deleteField() });
+        const change = { status: decision, reviewedAt: F.serverTimestamp(), approvalMail: 'queued',
+          decisionReason: reason || F.deleteField() };
+        // 메일 발송 후에도 남는 관리자용 기록을 같은 트랜잭션에서 저장한다.
+        if (reason) {
+          const record = F.doc(F.collection(item.ref, 'decisionHistory'));
+          change.lastReasonId = record.id;
+          tx.set(record, { status: decision, reason, reviewedAt: F.serverTimestamp() });
+        }
+        tx.update(item.ref, change);
         return true;
       });
       setMsg(status, changed ? item.email + ' · ' + label + ' 완료'
@@ -4015,7 +4070,6 @@ function teacherApprovals(root, { F, db }, logout) {
     for (const item of shown) {
       const action = (decision, label = notices[decision]) => h('button', { class: decision === 'approved' ? 'btn primary' : 'btn', disabled: busy,
         onclick: () => confirmReview(item, decision, label) }, label);
-      const date = value => value.toDate().toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' });
       const mail = item.approvalMail === 'sent' ? '발송 완료' : item.approvalMail === 'queued' ? '발송 대기' : '';
       list.append(h('div', { class: 'record-tools class-state' },
         h('div', { class: 'applicant' }, h('strong', null, item.email),
@@ -4024,6 +4078,7 @@ function teacherApprovals(root, { F, db }, logout) {
             + (item.reviewedAt ? ' · 처리 ' + date(item.reviewedAt) : '')),
           mail && h('p', { class: 'small' }, notices[item.status] + ' 메일 ' + mail)),
         h('div', { class: 'row' },
+          item.lastReasonId && h('button', { class: 'btn', disabled: busy, onclick: () => showReasons(item) }, '사유 기록'),
           item.status !== 'approved' && action('approved', item.status === 'pending' ? '승인' : '다시 승인'),
           item.status === 'pending' && action('rejected'),
           item.status === 'approved' && action('revoked'))));
